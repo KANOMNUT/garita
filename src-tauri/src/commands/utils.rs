@@ -150,18 +150,15 @@ pub async fn client_for_context(context: &str) -> anyhow::Result<Client> {
     client_for_context_inner(context).await.map_err(scrubbed)
 }
 
-/// Error text that is safe to show: a serde-saphyr parse error prints, under `{}`, a multi-line
-/// source snippet (`--> <input>:6:11` and the surrounding lines of the file), and those lines can
-/// hold a `token:` value, proxy userinfo, a `client-secret` or exec env values. kube 5.3 wraps such
-/// an error in `KubeconfigError::Parse` / `InvalidStructure` (the kubeconfig) and `AuthExecParse`
-/// (an exec plugin's output). Keep the first line only (it names the line, column and reason),
-/// then `app_log::scrub`, which removes URL userinfo and `Bearer` tokens but not a bare
-/// `token: value` line, so the snippet has to go first.
+/// Error text that is safe to show. A serde-saphyr parse error prints, under `{}`, a multi-line
+/// source snippet (`--> <input>:6:11` and the lines around the error); kube 5.3 wraps one in
+/// `KubeconfigError::Parse` (the kubeconfig) and `AuthExecParse` (an exec plugin's output). The
+/// snippet can hold values `scrub` has no key for: exec `env` `value:` lines, camelCase
+/// `clientKeyData`, key-less cropped fragments. `app_log::scrub` therefore cuts such a message to
+/// its first line itself (so the app log and the Journal are covered too), then redacts what it
+/// knows (`token:`, URL userinfo, `Bearer`, ...).
 pub(crate) fn safe_error_text(text: &str) -> String {
-    // The marker line is indented by the width of the line-number gutter (`" --> "`, `"  --> "`).
-    let has_snippet = text.lines().skip(1).any(|l| l.trim_start().starts_with("--> "));
-    let first = if has_snippet { text.lines().next().unwrap_or("") } else { text };
-    crate::app_log::scrub(first)
+    crate::app_log::scrub(text)
 }
 
 /// `e` with its message passed through `safe_error_text` (the error chain is flattened to the

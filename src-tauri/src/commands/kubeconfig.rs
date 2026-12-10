@@ -103,7 +103,7 @@ fn default_kubeconfig_display_path() -> String {
 
 // ─── UTF-16 guard ────────────────────────────────────────────────────────────
 
-const UTF16_ERROR: &str = "This kubeconfig file isn't valid UTF-16 text. Save it as UTF-8 and add it again.";
+const UTF16_ERROR: &str = "This kubeconfig file isn't valid UTF-16 text. Save it as UTF-8.";
 
 /// kube 5.3's `Kubeconfig::read_from` decodes a file that starts with a UTF-16 byte order mark in
 /// 2-byte chunks and indexes `chunk[1]`, so a BOM followed by an odd number of bytes panics, and
@@ -122,7 +122,7 @@ fn guard_utf16(path: &Path) -> Result<(), String> {
         })
         .unwrap_or(false); // unreadable or short: `read_from` reports its own error
     if odd {
-        return Err(UTF16_ERROR.to_string());
+        return Err(format!("{}: {}", path.display(), UTF16_ERROR));
     }
     Ok(())
 }
@@ -963,7 +963,7 @@ contexts:
         for (name, bytes) in [("le.yaml", [0xFF, 0xFE, 0x41]), ("be.yaml", [0xFE, 0xFF, 0x41])] {
             let path = write_bytes(dir.path(), name, &bytes);
             let err = read_kubeconfig_from(&path).expect_err("odd-length UTF-16 must be refused");
-            assert!(err.to_string().contains(UTF16_ERROR), "{err}");
+            assert!(err.to_string().contains(UTF16_ERROR) && err.contains(&path), "{err}");
             // The registry listing and the add command show the same text.
             let entry = build_entry(path.clone(), true, false);
             assert!(entry.error.as_deref().is_some_and(|e| e.contains(UTF16_ERROR)), "{:?}", entry.error);
