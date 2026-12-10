@@ -1,6 +1,6 @@
 # Service mesh support: plan and UX brief
 
-**Status:** FROZEN 2026-12-10 (Addendum A). **Version:** P1 v2.5.0, P2 v2.6.0 (proposal, A.7). **Branch:** `docs/k8s-1.36-1.38-and-mesh`. **Owner:** tech-lead.
+**Status:** FROZEN 2026-12-10 (Addendum A). **Version:** v2.4.2 kube bump first; P1 + M1 + M2 v2.5.0; P2 v2.6.0 (A.7). **Branch:** `docs/k8s-1.36-1.38-and-mesh`. **Owner:** tech-lead.
 
 **Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
 
@@ -182,7 +182,7 @@ Hook: `useMeshApis(context)` in `useResources.ts`, key `["mesh-apis", ctx]`, `st
 | 3 | F2 | frontend-engineer | `src/components/create/**`, `src/components/edit/**`, `src/components/ResourceCreator.tsx`, `src/components/CustomResourcePanel.tsx`, `src/hooks/useResources.ts`, `src/utils/crds.ts` + test, `src/hooks/writeBackstop.test.ts`, `scripts/check-emit.ts`, `docs/claude/writes.md`, `docs/claude/ui.md` | R2's contract only |
 | 4 | review | tech-lead | its checkpoint | wave 3 |
 
-The main session owns `CHANGELOG.md` and `CLAUDE.md` in every wave. A UX acceptance (`docs/ux/28-v2.5.0-acceptance.md`, then `29-v2.6.0-acceptance.md`, UX doc 27 section 14 as the checklist) runs before each release commit.
+The main session owns `CHANGELOG.md` and `CLAUDE.md` in every wave. A UX acceptance (`docs/ux/29-v2.5.0-acceptance.md`, then `30-v2.6.0-acceptance.md`, UX doc 27 section 14 as the checklist; `28` is the v2.4.2 bump's) runs before each release commit.
 
 ### A.6 Doc tasks (same diff as the behaviour)
 
@@ -195,7 +195,12 @@ The main session owns `CHANGELOG.md` and `CLAUDE.md` in every wave. A UX accepta
 
 ### A.7 Version
 
-P1 is **v2.5.0** (new Sidebar section and pages); P2 is **v2.6.0** (guided forms). P1 ships alone because P2 needs P1's navigation and adds two write commands. If the K8s 1.36 to 1.38 data-loss fix (`docs/impl/k8s-1.36-1.38-support.md` M1, M2) ships first as v2.4.2, these numbers stand.
+Sequence (user decisions 2026-12-10, `docs/impl/k8s-1.36-1.38-support.md` section 11):
+1. **v2.4.2**: kube 5.3 / k8s-openapi 0.29 (`v1_37`) bump, MSRV 1.95, pod-level resources in Node capacity. No mesh work. Mesh tasks start from the committed v2.4.2 tree (one-way dependency).
+2. **v2.5.0**: mesh P1 **plus** the K8s data-loss fix M1 and the deprecations table M2. Wave 0 is task **R-M** (M1 + M2, defined in that doc's section 11); A.5 waves 1 and 2 follow it, because R-M and R1 both own `docs/claude/writes.md`.
+3. **v2.6.0**: mesh P2 (A.5 waves 3 and 4).
+
+P1 ships before P2 because P2 needs P1's navigation and adds two write commands. The bump changes no field, command or parameter in A.3; implementation notes are in that doc's section 10.
 
 ### A.8 Gates (every wave)
 
