@@ -145,7 +145,7 @@ pub fn effective_proxy(raw: Option<&str>, insecure_skip_tls_verify: bool) -> Res
         "http" => "http",
         "https" => {
             if insecure_skip_tls_verify {
-                return Err("An https proxy can't be used with insecure-skip-tls-verify on this cluster.".to_string());
+                return Err("An https proxy can't be used with insecure-skip-tls-verify on this cluster. Remove insecure-skip-tls-verify from this cluster in the kubeconfig and set its certificate-authority.".to_string());
             }
             "https"
         }
@@ -418,7 +418,7 @@ mod tests {
         let with = userinfo("https", "secret-host:8443");
         for raw in ["https://secret-host:8443", "HTTPS://secret-host", with.as_str()] {
             let e = effective_proxy(Some(raw), true).unwrap_err();
-            assert_eq!(e, "An https proxy can't be used with insecure-skip-tls-verify on this cluster.");
+            assert_eq!(e, "An https proxy can't be used with insecure-skip-tls-verify on this cluster. Remove insecure-skip-tls-verify from this cluster in the kubeconfig and set its certificate-authority.");
             assert!(!e.contains("secret-host") && !e.contains('@') && !e.contains("pw"), "{e}");
             assert!(effective_proxy(Some(raw), false).is_ok(), "{raw}");
         }

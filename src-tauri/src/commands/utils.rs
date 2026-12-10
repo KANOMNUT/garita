@@ -150,10 +150,24 @@ pub async fn client_for_context(context: &str) -> anyhow::Result<Client> {
     client_for_context_inner(context).await.map_err(scrubbed)
 }
 
-/// `e` with its message passed through `app_log::scrub` (the error chain is flattened to the
+/// Error text that is safe to show: a serde-saphyr parse error prints, under `{}`, a multi-line
+/// source snippet (`--> <input>:6:11` and the surrounding lines of the file), and those lines can
+/// hold a `token:` value, proxy userinfo, a `client-secret` or exec env values. kube 5.3 wraps such
+/// an error in `KubeconfigError::Parse` / `InvalidStructure` (the kubeconfig) and `AuthExecParse`
+/// (an exec plugin's output). Keep the first line only (it names the line, column and reason),
+/// then `app_log::scrub`, which removes URL userinfo and `Bearer` tokens but not a bare
+/// `token: value` line, so the snippet has to go first.
+pub(crate) fn safe_error_text(text: &str) -> String {
+    // The marker line is indented by the width of the line-number gutter (`" --> "`, `"  --> "`).
+    let has_snippet = text.lines().skip(1).any(|l| l.trim_start().starts_with("--> "));
+    let first = if has_snippet { text.lines().next().unwrap_or("") } else { text };
+    crate::app_log::scrub(first)
+}
+
+/// `e` with its message passed through `safe_error_text` (the error chain is flattened to the
 /// top-level text, which is what every caller displays).
 fn scrubbed(e: anyhow::Error) -> anyhow::Error {
-    anyhow::Error::msg(crate::app_log::scrub(&e.to_string()))
+    anyhow::Error::msg(safe_error_text(&e.to_string()))
 }
 
 async fn client_for_context_inner(context: &str) -> anyhow::Result<Client> {
@@ -418,7 +432,7 @@ pub(crate) use namespaced_or_all;
 
 #[cfg(test)]
 mod tests {
-    use super::{age_from_timestamp, friendly_auth_error, kind_to_plural, parse_mem_bytes, parse_mem_mib, scrubbed, to_chrono};
+    use super::{age_from_timestamp, friendly_auth_error, kind_to_plural, parse_mem_bytes, parse_mem_mib, safe_error_text, scrubbed, to_chrono};
 
     /// Regression test for the `endpointss` bug (docs/plan-kubeconfig-and-parity.md §3.1): the
     /// bare `+s` fallback used to turn "Endpoints" (already plural) into "endpointss".
@@ -458,6 +472,22 @@ mod tests {
         // Text without a credential is unchanged.
         assert_eq!(scrubbed(anyhow::anyhow!("Failed to connect: refused")).to_string(), "Failed to connect: refused");
     }
+    /// The client-build path: an error that wraps a serde-saphyr parse error (a kubeconfig, or an
+    /// exec plugin's output) loses its multi-line source snippet before it reaches a command.
+    #[test]
+    fn client_errors_lose_the_parse_snippet() {
+        let secret = "sekret-token-0123";
+        let bad = format!("users:\n- name: u\n  user:\n    token: {secret}\nclusters: [\n");
+        let raw = kube::config::Kubeconfig::from_yaml(&bad).expect_err("invalid").to_string();
+        assert!(raw.contains(secret), "serde-saphyr no longer prints a snippet? {raw}");
+        let e = scrubbed(anyhow::Error::new(kube::config::Kubeconfig::from_yaml(&bad).expect_err("invalid")));
+        let text = e.to_string();
+        assert!(!text.contains(secret) && !text.contains('\n'), "{text}");
+        assert!(text.starts_with("failed to parse kubeconfig YAML"), "{text}");
+        // Ordinary multi-line text without the marker is kept (apart from `scrub`).
+        assert_eq!(safe_error_text("line one\nline two"), "line one\nline two");
+    }
+
     #[test]
     fn classifies_known_provider_hints() {
         assert!(friendly_auth_error("exec: \"gke-gcloud-auth-plugin\": executable file not found")

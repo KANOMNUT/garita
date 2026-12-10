@@ -43,17 +43,18 @@ ignore = [
   { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fix; used only for Garita's own clocks and webview timestamp strings. Way out: migrate to jiff (a dependency since the kube 5.3 bump)." },
 
   # zip 4.6.1, RUSTSEC-2026-0367, 0368, 0369, 0429, 0545 and 0548. It is reached only through
-  # tauri-plugin-updater 2.13.2, the newest 2.x release; zip 9 or later exists only in the 3.0.0
-  # alpha line of the updater. The in-app install runs on macOS only (Linux and Windows get an
-  # update notice and extract nothing), and the archive it extracts is the one signed with the
-  # updater key. Way out: updater 3.x with zip >= 9, then drop these six entries. The security
-  # review of the release (B7f) confirms whether the extract path can run on unsigned input.
-  { id = "RUSTSEC-2026-0367", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
-  { id = "RUSTSEC-2026-0368", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
-  { id = "RUSTSEC-2026-0369", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
-  { id = "RUSTSEC-2026-0429", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
-  { id = "RUSTSEC-2026-0545", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
-  { id = "RUSTSEC-2026-0548", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
+  # tauri-plugin-updater 2.13.2, the newest 2.x release, and is compiled only into the Windows build
+  # (the updater declares it under a windows-only dependency). There the capabilities do not grant
+  # updater:allow-download or updater:allow-install (Windows gets an update notice, not an install),
+  # and even if they did, it extracts only bytes that passed the minisign check. zip 9 or later exists
+  # only in the 3.0.0 alpha line of the updater. Way out: updater 3.x with zip >= 9, or the updater
+  # built without its zip feature; then drop these six entries. B7f reviewed this.
+  { id = "RUSTSEC-2026-0367", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x), compiled into the Windows build only, where the updater install is not granted; it extracts only bytes that passed the minisign check. Way out: updater 3.x with zip >= 9, or the updater without its zip feature." },
+  { id = "RUSTSEC-2026-0368", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x), compiled into the Windows build only, where the updater install is not granted; it extracts only bytes that passed the minisign check. Way out: updater 3.x with zip >= 9, or the updater without its zip feature." },
+  { id = "RUSTSEC-2026-0369", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x), compiled into the Windows build only, where the updater install is not granted; it extracts only bytes that passed the minisign check. Way out: updater 3.x with zip >= 9, or the updater without its zip feature." },
+  { id = "RUSTSEC-2026-0429", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x), compiled into the Windows build only, where the updater install is not granted; it extracts only bytes that passed the minisign check. Way out: updater 3.x with zip >= 9, or the updater without its zip feature." },
+  { id = "RUSTSEC-2026-0545", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x), compiled into the Windows build only, where the updater install is not granted; it extracts only bytes that passed the minisign check. Way out: updater 3.x with zip >= 9, or the updater without its zip feature." },
+  { id = "RUSTSEC-2026-0548", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x), compiled into the Windows build only, where the updater install is not granted; it extracts only bytes that passed the minisign check. Way out: updater 3.x with zip >= 9, or the updater without its zip feature." },
 ]
 
 [licenses]

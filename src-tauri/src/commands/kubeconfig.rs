@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use super::utils::invalidate_client_cache;
+use super::utils::{invalidate_client_cache, safe_error_text};
 
 // ─── App config dir ─────────────────────────────────────────────────────────
 
@@ -103,14 +103,14 @@ fn default_kubeconfig_display_path() -> String {
 
 // ─── UTF-16 guard ────────────────────────────────────────────────────────────
 
-const UTF16_ERROR: &str = "This kubeconfig file isn't valid UTF-16 text.";
+const UTF16_ERROR: &str = "This kubeconfig file isn't valid UTF-16 text. Save it as UTF-8 and add it again.";
 
 /// kube 5.3's `Kubeconfig::read_from` decodes a file that starts with a UTF-16 byte order mark in
 /// 2-byte chunks and indexes `chunk[1]`, so a BOM followed by an odd number of bytes panics, and
 /// release builds abort on a panic. Every read of a kubeconfig file in the app goes through
 /// `read_kubeconfig_from` / `read_default_kubeconfig`, which refuse such a file first.
 /// A file that changes between this check and the read is not covered (nothing locks it).
-fn guard_utf16(path: &Path) -> Result<(), kube::config::KubeconfigError> {
+fn guard_utf16(path: &Path) -> Result<(), String> {
     use std::io::Read;
     let odd = std::fs::File::open(path)
         .ok()
@@ -122,17 +122,17 @@ fn guard_utf16(path: &Path) -> Result<(), kube::config::KubeconfigError> {
         })
         .unwrap_or(false); // unreadable or short: `read_from` reports its own error
     if odd {
-        return Err(kube::config::KubeconfigError::ReadConfig(
-            std::io::Error::new(std::io::ErrorKind::InvalidData, UTF16_ERROR),
-            path.to_path_buf(),
-        ));
+        return Err(UTF16_ERROR.to_string());
     }
     Ok(())
 }
 
-pub(crate) fn read_kubeconfig_from(path: impl AsRef<Path>) -> Result<Kubeconfig, kube::config::KubeconfigError> {
+/// Both read wrappers return the error as text that is safe to show (`utils::safe_error_text`):
+/// serde-saphyr prints a multi-line snippet of the file under `{}`, and it can hold a token or
+/// proxy userinfo. No caller formats a raw `KubeconfigError`.
+pub(crate) fn read_kubeconfig_from(path: impl AsRef<Path>) -> Result<Kubeconfig, String> {
     guard_utf16(path.as_ref())?;
-    Kubeconfig::read_from(path)
+    Kubeconfig::read_from(path).map_err(|e| safe_error_text(&e.to_string()))
 }
 
 /// The files `Kubeconfig::read()` reads: the non-empty `$KUBECONFIG` entries, else `~/.kube/config`.
@@ -147,11 +147,11 @@ fn default_read_paths(kubeconfig_env: Option<std::ffi::OsString>) -> Vec<PathBuf
     std::env::home_dir().map(|h| h.join(".kube").join("config")).into_iter().collect()
 }
 
-pub(crate) fn read_default_kubeconfig() -> Result<Kubeconfig, kube::config::KubeconfigError> {
+pub(crate) fn read_default_kubeconfig() -> Result<Kubeconfig, String> {
     for path in default_read_paths(std::env::var_os("KUBECONFIG")) {
         guard_utf16(&path)?;
     }
-    Kubeconfig::read()
+    Kubeconfig::read().map_err(|e| safe_error_text(&e.to_string()))
 }
 
 /// `Kubeconfig::read()` (the default kubeconfig, honouring `$KUBECONFIG`) followed by
@@ -285,11 +285,36 @@ fn validate_no_relative_paths(kc: &Kubeconfig) -> Result<(), String> {
     Ok(())
 }
 
+/// A `serde_yaml` type error quotes the offending value (`invalid type: string "…", expected
+/// struct ExecConfig`), and in a pasted kubeconfig that value can be a secret. The text between
+/// double quotes is dropped (escape-aware), then the text goes through `safe_error_text`.
+fn yaml_error_text(e: &serde_yaml::Error) -> String {
+    let mut out = String::new();
+    let (mut quoted, mut escaped) = (false, false);
+    for c in e.to_string().chars() {
+        match (quoted, escaped, c) {
+            (true, true, _) => escaped = false,
+            (true, false, '\\') => escaped = true,
+            (true, false, '"') => {
+                quoted = false;
+                out.push('"');
+            }
+            (true, false, _) => {}
+            (false, _, '"') => {
+                quoted = true;
+                out.push('"');
+            }
+            (false, _, _) => out.push(c),
+        }
+    }
+    safe_error_text(&out)
+}
+
 /// Shared by `preview_kubeconfig_yaml` and `add_kubeconfig_yaml` — never trust a two-step check,
 /// the add path re-validates rather than trusting a prior preview.
 fn parse_and_validate_pasted_yaml(yaml: &str) -> Result<Kubeconfig, String> {
-    let kc: Kubeconfig =
-        serde_yaml::from_str(yaml).map_err(|e| format!("Failed to parse kubeconfig YAML: {}", e))?;
+    let kc: Kubeconfig = serde_yaml::from_str(yaml)
+        .map_err(|e| format!("Failed to parse kubeconfig YAML: {}", yaml_error_text(&e)))?;
     validate_no_relative_paths(&kc)?;
     Ok(kc)
 }
@@ -311,7 +336,7 @@ fn entry_from_result(
     source: &str,
     enabled: bool,
     app_owned: bool,
-    result: Result<Kubeconfig, kube::config::KubeconfigError>,
+    result: Result<Kubeconfig, String>, // the error is already safe text (see `read_kubeconfig_from`)
 ) -> KubeconfigEntry {
     match result {
         Ok(kc) => KubeconfigEntry {
@@ -972,5 +997,61 @@ contexts:
         let fallback = default_read_paths(None);
         assert!(fallback.iter().all(|p| p.ends_with(Path::new(".kube").join("config"))), "{fallback:?}");
         assert_eq!(default_read_paths(Some(std::ffi::OsString::new())), fallback, "an empty $KUBECONFIG falls through");
+    }
+
+    // ─── M1: no secret in a kubeconfig parse error ───────────────────────────
+
+    const TOKEN: &str = "sekret-token-0123";
+    const PASSWORD: &str = "pw9-placeholder";
+
+    /// Two kubeconfigs with a secret just above an invalid line (a token; proxy userinfo built at
+    /// runtime). serde-saphyr prints the lines around the error under `{}`, so the raw error of each
+    /// holds its secret (the second element).
+    fn broken_kubeconfigs() -> [(String, &'static str); 2] {
+        let proxy = ["http", "://", "zed", ":", PASSWORD, "@", "px9:3128"].concat();
+        [
+            (format!("users:\n- name: u\n  user:\n    token: {TOKEN}\n    exec: [\n"), TOKEN),
+            (format!("clusters:\n- name: c\n  cluster:\n    proxy-url: {proxy}\n    server: [\n"), PASSWORD),
+        ]
+    }
+
+    fn assert_clean(what: &str, text: &str) {
+        for secret in [TOKEN, PASSWORD, "zed"] {
+            assert!(!text.contains(secret), "{what} leaks {secret}: {text}");
+        }
+        assert!(!text.contains('\n'), "{what} keeps the multi-line snippet: {text}");
+    }
+
+    #[test]
+    fn parse_errors_from_a_file_carry_no_snippet() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        for (i, (yaml, secret)) in broken_kubeconfigs().iter().enumerate() {
+            let path = write_bytes(dir.path(), &format!("broken{i}.yaml"), yaml.as_bytes());
+
+            // The raw kube error does hold the secret: this is what the wrappers must not pass on.
+            let raw = Kubeconfig::read_from(&path).expect_err("invalid").to_string();
+            assert!(raw.contains(secret), "serde-saphyr no longer prints a snippet? {raw}");
+
+            let err = read_kubeconfig_from(&path).expect_err("invalid");
+            assert_clean("read_kubeconfig_from", &err);
+            assert!(err.starts_with("failed to parse kubeconfig YAML"), "{err}");
+            let entry = build_entry(path.clone(), true, false);
+            assert_clean("build_entry", entry.error.as_deref().expect("error"));
+            assert!(entry.error.as_deref().is_some_and(|e| e.starts_with("Failed to read kubeconfig: ")));
+            assert!(read_registered(vec![path]).is_empty());
+        }
+    }
+
+    #[test]
+    fn pasted_yaml_errors_carry_no_snippet_and_no_quoted_value() {
+        for (yaml, _) in broken_kubeconfigs() {
+            let err = parse_and_validate_pasted_yaml(&yaml).expect_err("invalid");
+            assert_clean("pasted yaml", &err);
+        }
+        // A type error quotes the offending value: here a secret pasted into the wrong field.
+        let wrong = format!("users:\n- name: u\n  user:\n    exec: {TOKEN}\n");
+        let err = parse_and_validate_pasted_yaml(&wrong).expect_err("exec must be a mapping");
+        assert!(err.contains("invalid type"), "{err}");
+        assert_clean("pasted yaml (quoted value)", &err);
     }
 }
