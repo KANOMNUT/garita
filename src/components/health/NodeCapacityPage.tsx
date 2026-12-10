@@ -78,7 +78,7 @@ const HEADERS: { key: CapacitySort; label: string; title?: string }[] = [
   { key: "cpu", label: "CPU" },
   { key: "mem", label: "Memory" },
   { key: "pods", label: "Pods" },
-  { key: "noLimits", label: "No limits", title: "Pods with at least one container that has no CPU or memory limit." },
+  { key: "noLimits", label: "No limits", title: "Pods where CPU or memory has no limit: neither a pod-level limit nor a limit on every app container." },
 ];
 
 export function NodeCapacityPage({ context, visible, search, onOpenNode }: Props) {

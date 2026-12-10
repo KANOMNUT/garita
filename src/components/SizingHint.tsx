@@ -15,7 +15,7 @@ interface Props {
   p95?: P95Result | null;
 }
 
-const quiet = "text-[11px] text-dim";
+const quiet = "text-[11px] text-mute";
 
 /** HINT-ROW (#13): advisory only, always labelled "Hint", never a suggested value. Not for init containers. */
 export function SizingHint({ container, scope = "container", cpu, mem, metricsAbsent, p95 }: Props) {

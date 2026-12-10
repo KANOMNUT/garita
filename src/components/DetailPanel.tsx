@@ -307,8 +307,8 @@ function MetricsTab({ pod, podMetrics, isLoading, error, context }: {
         {(pod.pod_resources
           // pod.cpu_m / cpu_lim / mem_mi / mem_lim are the first container's values: with pod-level resources show those instead.
           ? [
-            { label: "CPU (millicores)", unit: "m",  color: "bg-metric-cpu", value: pod.pod_resources.cpu_request_m ?? 0,  limit: pod.pod_resources.cpu_limit_m ?? undefined },
-            { label: "Memory (MiB)",     unit: "Mi", color: "bg-metric-mem", value: pod.pod_resources.mem_request_mi ?? 0, limit: pod.pod_resources.mem_limit_mi ?? undefined },
+            { label: "CPU (millicores), pod level", unit: "m",  color: "bg-metric-cpu", value: pod.pod_resources.cpu_request_m ?? null,  limit: pod.pod_resources.cpu_limit_m ?? undefined },
+            { label: "Memory (MiB), pod level",     unit: "Mi", color: "bg-metric-mem", value: pod.pod_resources.mem_request_mi ?? null, limit: pod.pod_resources.mem_limit_mi ?? undefined },
           ]
           : [
             { label: "CPU (millicores)", unit: "m",  color: "bg-metric-cpu", value: pod.cpu_m ?? 0,  limit: pod.cpu_lim },
@@ -321,9 +321,9 @@ function MetricsTab({ pod, podMetrics, isLoading, error, context }: {
             <div key={m.label} className="rounded-xl bg-card/70 ring-1 ring-edge hairline p-3">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11.5px] text-mute">{m.label}</span>
-                <span className="mono text-[11px] text-ink">{m.value}{m.unit} request · {den != null ? `${den}${m.unit} limit` : "no limit"}</span>
+                <span className="mono text-[11px] text-ink">{m.value != null ? `${m.value}${m.unit} request` : "no request"} ·{den != null ? `${den}${m.unit} limit` : "no limit"}</span>
               </div>
-              {den != null && <Bar value={m.value} limit={den} color={m.color} label={`${Math.round((m.value / den) * 100)}%`} />}
+              {den != null && m.value != null && <Bar value={m.value} limit={den} color={m.color} label={`${Math.round((m.value / den) * 100)}%`} />}
             </div>
           );
         })}
@@ -897,7 +897,7 @@ export function DetailPanel({ pod, context, onClose, onNavigate, podsList, onOpe
                 <div className="text-[10.5px] uppercase tracking-wider text-mute font-semibold mb-3">Pod-level resources</div>
                 {(() => {
                   // Usage = the sum over the containers `get_pod_metrics` reports; request and limit = spec.resources.
-                  const sum = (k: "cpu_millicores" | "memory_mib") => podMetrics ? podMetrics.containers.reduce((a, m) => a + m[k], 0) : null;
+                  const sum = (k: "cpu_millicores" | "memory_mib") => podMetrics?.containers.length ? podMetrics.containers.reduce((a, m) => a + m[k], 0) : null;
                   return (
                     <>
                       <DualZoneBar label="CPU" usageM={sum("cpu_millicores")} requestM={pod.pod_resources.cpu_request_m} limitM={pod.pod_resources.cpu_limit_m} unitSuffix="m" />
