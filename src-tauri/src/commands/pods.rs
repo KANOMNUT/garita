@@ -139,6 +139,33 @@ pub struct EphemeralContainerInfo {
     pub started_at: Option<String>,       // running.startedAt, RFC3339
 }
 
+/// Pod-level resources (`spec.resources`, Kubernetes 1.34+). The four field names match a
+/// `Container`'s, so the webview reads both with the same helpers. Unset fields serialise as `null`.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct PodResources {
+    pub cpu_request_m: Option<i64>,  // spec.resources.requests.cpu, millicores
+    pub mem_request_mi: Option<i64>, // spec.resources.requests.memory, MiB
+    pub cpu_limit_m: Option<i64>,    // spec.resources.limits.cpu
+    pub mem_limit_mi: Option<i64>,   // spec.resources.limits.memory
+}
+
+/// `None` unless at least one of the four values parses: an absent `resources`, an empty one,
+/// hugepages only, or quantities that do not parse all give `None`.
+fn pod_level_resources(pod: &K8sPod) -> Option<PodResources> {
+    let res = pod.spec.as_ref()?.resources.as_ref()?;
+    let get = |side: &Option<std::collections::BTreeMap<String, k8s_openapi::apimachinery::pkg::api::resource::Quantity>>, key: &str| {
+        side.as_ref().and_then(|m| m.get(key)).map(|q| q.0.clone())
+    };
+    let pr = PodResources {
+        cpu_request_m: get(&res.requests, "cpu").and_then(|q| parse_cpu_millis(&q)),
+        mem_request_mi: get(&res.requests, "memory").and_then(|q| parse_mem_mib(&q)),
+        cpu_limit_m: get(&res.limits, "cpu").and_then(|q| parse_cpu_millis(&q)),
+        mem_limit_mi: get(&res.limits, "memory").and_then(|q| parse_mem_mib(&q)),
+    };
+    let any = pr.cpu_request_m.is_some() || pr.mem_request_mi.is_some() || pr.cpu_limit_m.is_some() || pr.mem_limit_mi.is_some();
+    any.then_some(pr)
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct Pod {
     pub name: String,
@@ -164,6 +191,7 @@ pub struct Pod {
     pub priority_class: Option<String>, // spec.priorityClassName
     pub service_account: Option<String>, // spec.serviceAccountName; None when absent
     pub conditions: Vec<ResourceCondition>, // status.conditions in API order; [] when absent
+    pub pod_resources: Option<PodResources>, // spec.resources; None unless it sets a cpu or memory request or limit
 }
 
 /// `status.conditions` in API order, mapped like `get_workload_conditions` (`reason` and
@@ -583,6 +611,7 @@ pub(crate) fn convert_pod(pod: K8sPod) -> Pod {
     let priority_class = pod.spec.as_ref().and_then(|s| s.priority_class_name.clone());
     let service_account = pod.spec.as_ref().and_then(|s| s.service_account_name.clone());
     let conditions = pod_conditions(&pod);
+    let pod_resources = pod_level_resources(&pod);
     let labels: HashMap<String, String> = pod.metadata.labels.unwrap_or_default().into_iter().collect();
 
     Pod {
@@ -609,6 +638,7 @@ pub(crate) fn convert_pod(pod: K8sPod) -> Pod {
         priority_class,
         service_account,
         conditions,
+        pod_resources,
     }
 }
 
@@ -2098,6 +2128,45 @@ mod tests {
         assert_eq!(absent.service_account, None);
         let no_spec = convert_pod(pod_from(json!({"metadata": {"name": "p"}})));
         assert_eq!(no_spec.service_account, None);
+    }
+
+    fn pod_resources_of(resources: serde_json::Value) -> Option<PodResources> {
+        convert_pod(pod_from(json!({"spec": {"containers": [], "resources": resources}}))).pod_resources
+    }
+
+    #[test]
+    fn pod_resources_none_when_absent_empty_hugepages_only_or_unparsable() {
+        assert!(convert_pod(pod_from(json!({"spec": {"containers": []}}))).pod_resources.is_none());
+        assert!(convert_pod(pod_from(json!({"metadata": {"name": "p"}}))).pod_resources.is_none());
+        assert!(pod_resources_of(json!({})).is_none());
+        assert!(pod_resources_of(json!({"requests": {}, "limits": {}})).is_none());
+        assert!(pod_resources_of(json!({"requests": {"hugepages-2Mi": "4Mi"}, "limits": {"hugepages-2Mi": "4Mi"}})).is_none());
+        assert!(pod_resources_of(json!({"requests": {"cpu": "lots", "memory": "plenty"}})).is_none());
+    }
+
+    #[test]
+    fn pod_resources_requests_only_limits_only_and_cpu_only() {
+        let r = pod_resources_of(json!({"requests": {"cpu": "500m", "memory": "256Mi"}})).expect("requests");
+        assert_eq!((r.cpu_request_m, r.mem_request_mi, r.cpu_limit_m, r.mem_limit_mi), (Some(500), Some(256), None, None));
+        let l = pod_resources_of(json!({"limits": {"cpu": "2", "memory": "1Gi"}})).expect("limits");
+        assert_eq!((l.cpu_request_m, l.mem_request_mi, l.cpu_limit_m, l.mem_limit_mi), (None, None, Some(2000), Some(1024)));
+        let c = pod_resources_of(json!({"requests": {"cpu": "250m"}, "limits": {"cpu": "1"}})).expect("cpu only");
+        assert_eq!((c.cpu_request_m, c.mem_request_mi, c.cpu_limit_m, c.mem_limit_mi), (Some(250), None, Some(1000), None));
+        // Hugepages next to a cpu value are ignored, the cpu value still counts.
+        let h = pod_resources_of(json!({"requests": {"cpu": "1", "hugepages-2Mi": "4Mi"}})).expect("mixed");
+        assert_eq!((h.cpu_request_m, h.mem_request_mi), (Some(1000), None));
+    }
+
+    /// The webview tests `!= null`: an unset field must serialise as `null`, not be skipped.
+    #[test]
+    fn pod_resources_serialises_unset_fields_as_null() {
+        let r = pod_resources_of(json!({"requests": {"cpu": "500m"}})).expect("requests");
+        assert_eq!(
+            serde_json::to_value(&r).expect("json"),
+            json!({"cpu_request_m": 500, "mem_request_mi": null, "cpu_limit_m": null, "mem_limit_mi": null})
+        );
+        let pod = serde_json::to_value(convert_pod(pod_from(json!({"spec": {"containers": []}})))).expect("json");
+        assert_eq!(pod["pod_resources"], serde_json::Value::Null);
     }
 
     #[test]
