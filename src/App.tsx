@@ -991,6 +991,8 @@ function AppInner() {
                 podsList={pods}
                 containerCpuHistory={containerCpuHistory}
                 containerMemHistory={containerMemHistory}
+                podCpuHistory={podCpuHistory}
+                podMemHistory={podMemHistory}
                 onOpenProblems={() => openHealth("problems")}
                 problemsVisible={mainView === "resources"}
                 onOpenMap={openNetpol}

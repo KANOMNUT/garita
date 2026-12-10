@@ -114,6 +114,13 @@ export interface Container {
   mem_limit_mi?: number;
 }
 
+/**
+ * spec.resources (pod-level resources): the same four names and types as a
+ * Container's own, so it is the `Own` shape rightSizing takes. Rust sends unset fields as `null`, not
+ * absent: test with `!= null`, never `!== undefined`.
+ */
+export type PodResources = Pick<Container, "cpu_request_m" | "mem_request_mi" | "cpu_limit_m" | "mem_limit_mi">;
+
 export interface ContainerStatus {
   name: string;
   restart_count: number;
@@ -159,6 +166,8 @@ export interface Pod {
   service_account?: string | null;
   /** status.conditions in API order (shape shared with get_workload_conditions). Optional so fixtures compile. */
   conditions?: ResourceCondition[];
+  /** spec.resources; null unless it sets at least one of cpu/memory request/limit (v2.4.2). Optional so fixtures compile. */
+  pod_resources?: PodResources | null;
 }
 
 // v1.3.1 — ephemeral debug containers (mirrors pods.rs EphemeralContainerInfo).
