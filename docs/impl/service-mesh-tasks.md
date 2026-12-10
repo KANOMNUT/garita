@@ -1,0 +1,554 @@
+# Service mesh support: plan and UX brief
+
+**Status:** FROZEN 2026-12-10 (Addendum A). **Version:** P1 v2.5.0, P2 v2.6.0 (proposal, A.7). **Branch:** `docs/k8s-1.36-1.38-and-mesh`. **Owner:** tech-lead.
+
+**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
+
+---
+
+## Addendum A (FROZEN 2026-12-10)
+
+### A.1 User decisions folded in
+
+All four brief questions are answered (ledger, 2026-12-10); section 8 is closed.
+- **Q1:** App Mesh, OpenShift Service Mesh 2.x and Open Service Mesh are cut. No table row; their APIs stay reachable on the CRDs page.
+- **Q2:** "help to add edit form cover a part of service mesh": the `writes.md` HTTPRoute edit-form skip is reopened **for the mesh scope only** (A.2, T3-1).
+- **Q3:** AuthorizationPolicy forms are P2b; YAML only until then.
+- **Q4:** "Every mesh" = the known-mesh table under Service mesh; unlisted meshes via the CRDs page.
+
+### A.2 Verdicts on UX doc 27
+
+**Overrides (UX section 13) and other UX choices.**
+
+| Item | Verdict | Reason |
+|---|---|---|
+| Absent mesh rows enabled, with a trailing word (Not installed / Unknown / None found), instead of disabled | **Adopt** | The brief offered it as option (a). It matches the Gateways, ArgoCD and Flux rows (their page shows "Not installed"). The reason is visible text inside the button, so it is in the accessible name and needs no hover. The ledger's intent (never hidden, reason given) holds. |
+| `aria-disabled` rules apply to kind rows and write controls, not Sidebar rows | **Adopt** | Follows from the row above. |
+| Curated kinds that discovery does not list shown disabled, "Not served by this cluster." | **Reject** | Curated kinds the cluster does not serve are **omitted**. The AKS page says those custom resources are *blocked* (by the add-on), not that their CRDs are missing, so the row would not catch that case. An unserved curated kind is a guess about the mesh version; a wrong guess is a dead row on every cluster. With a discovery-built target (T3-4) the "no served version" and "not established" sub-lines are unreachable too, so kind rows have no disabled state at all. |
+| Namespace picker hidden on mesh pages | **Adopt** | Nothing on those pages follows it; Node capacity is the precedent. |
+| Overview "Mesh routes" row (not a Sidebar row); HTTPRoutes filter All / Ingress / Mesh routes | **Adopt** | One home for routes (brief 2.3). The filter is client-side on `parent_refs` (`Service/` prefix). |
+| `aria-current="page"` on the active `NavItem` (every row) | **Adopt** | One line; screen readers need it. |
+| Palette: five "Service mesh: …" entries; search reads "Filter kinds…" / "Filter meshes…" on mesh pages | **Adopt** | |
+| VirtualService "Weights must add up to 100 (now {n})." as a blocking validation | **Change** | Non-blocking hint: "Istio expects weights that add up to 100 (now {n})." Garita must not encode a mesh's validation rule; the dry run shows the server's verdict. |
+| Kind columns from printer columns (UX 8.1) | **Deferred** | DA5. |
+| Per-mesh route count ("{n} routes accepted by Istio") | **Deferred** | DA4. The fallback sentence ships. |
+
+**T3 decisions.**
+
+| ID | Verdict |
+|---|---|
+| T3-1 | **Adopt** the UX 9.4 HTTPRoute edit field set as frozen: editable = Service parentRefs `name`, `port`; `rules[].backendRefs[]` `name`, `port`, `weight`, add and remove a backend; everything else read-only and kept by cloning. A blank weight omits the key. `writes.md` records the reopened skip for this scope only. |
+| T3-2 | **Adopt**: on a route with only Gateway parents the pencil is disabled with "This form edits mesh routes (Service parent). Use YAML for Gateway routes." The user scoped the form to the mesh; a Gateway-route edit form is the skip that stays. |
+| T3-3 | **Verified.** A Service parent uses `parentRef.port` (GEP-1294: "the `parentRef.port` field should be used"; "If `port` is set, the implementation MUST associate the route only with that port"); `sectionName` is never emitted for it. `group: ""` is required (ParentReference: when unspecified, `gateway.networking.k8s.io` is inferred; the core group must be set to `""`). Hostnames: "GAMMA implementations SHOULD NOT infer any functionality from the `hostnames` field" (GEP-1294), so **create hides Hostnames in mesh mode**; edit keeps existing hostnames as a read-only summary. |
+| T3-4 | **Discovery-built target.** `list_crds` needs cluster-wide CRD list rights that namespace-scoped users lack. Each kind is read at the version `list_mesh_apis` reports for it: the group's preferred version if it serves the kind, else the first version that does (Istio `ProxyConfig` and `EnvoyFilter` are not in `v1`). The preferred version is kubectl's default. **Documented exception to v2.4.1's "one read version":** a CRD opened from a mesh page can read at another version than from the CRDs page (storage version); the list header already shows `group/version`. DA2 is replaced by `MeshResource.version`. |
+| T3-5 | **Adopt** the `crdOrigin` flag on `crd-instances`: it keeps the panel host rule, the saved-search key and the picker rule unchanged. |
+| T3-6 | Cilium marker stays `ciliumenvoyconfigs`. Whether that CRD is registered only with Cilium's Envoy features is **unverified** (Cilium docs do not say); the absent copy covers both cases, so no decision depends on it. |
+| T3-7 | Curated lists frozen as TS data (A.3, `MESH_KINDS`); **only kinds the cluster serves are shown**, so a wrong or old curated entry is harmless. Kinds served from a mesh's groups but not curated go under "More kinds from these API groups" (Cilium: curated only). |
+| T3-8 | **Fix the root in P1; delete `kind_to_plural`** (and its test in `utils.rs`). Call sites (`grep -rn kind_to_plural src-tauri/src`): `resource_create.rs:53` and `argocd.rs:305`. (1) `create_resource_from_yaml` resolves the `ApiResource` from discovery (`discovery::pinned_kind`, as `apply_file.rs` does): one lookup per create. New on any custom resource list then saves at the right plural, and P2 create forms reuse this command: **no `create_custom_resource`**. (2) `argocd.rs` `k8s_resource_health` fetches only a fixed set of ten built-in kinds (its `needs_fetch` match), all of which `kind_to_plural` already pluralised correctly, so it is **not a live bug**: give that match the literal plural of each kind and drop the call. No discovery request is added per resource. |
+| T3-9 | **Adopt**: the PeerAuthentication whole-mesh line keeps "may". |
+
+**Data asks.**
+
+| ID | Verdict |
+|---|---|
+| DA1 | **Adopt**: the known-mesh table lives in Rust and every row is returned, absent ones included. |
+| DA2 | **Replaced** by `MeshResource.version` (T3-4). |
+| DA3 | **Adopt**: `NamespaceRow.annotations`, with `kubectl.kubernetes.io/last-applied-configuration` removed. |
+| DA4 | **Deferred**: the `controllerName` value of each mesh is unverified. Add when asked, with verified names. |
+| DA5 | **Deferred** (named skip): feasible on kube 0.95 (`Client::request` with the Table `Accept` header), but not needed to ship. Lists show Name, Namespace, Age. |
+| DA6 | **Adopt** (P2): `useCustomResourcePermissions` asks `create`; `crDeniedReason` takes `"create"`. |
+| DA7 | **Adopt**: `meshKindLabel(group, kind)` in `src/utils/mesh.ts`. |
+| DA8 | **Adopt** as named in A.3. |
+| DA9 | **Adopt**: `list_http_routes` already treats `"all"` as all namespaces (`gateway.rs`). No new command. |
+| DA10 | **Adopt, modified**: `ResourceCreator` gets `customKind` (`<plural>.<group>`); the create command is the existing `create_resource_from_yaml` after T3-8. |
+
+**UX doc 27 parts that are void or amended** (build and accept against this list, not the UX text):
+- 6.2, the bullet "Kind row that is curated but not served": void. Unserved kinds are omitted.
+- 10, the row "Kind not served / no version / not established": void.
+- 14, check 14: void. Replacement check: a curated kind the cluster does not serve has no row; a served kind that is not curated appears under "More kinds from these API groups" (not on the Cilium page).
+- 9.5, VirtualService weight row: the message is the non-blocking hint "Istio expects weights that add up to 100 (now {n})."
+- 9.4, create: Hostnames is hidden in mesh mode (no hint line). Edit keeps hostnames as a read-only summary.
+- 8.1, the "With" variant (printer columns): void (DA5).
+- 6.2, Mesh routes card: only the fallback sentence ships ("{n} routes in this cluster have a Service parent. Garita can't tell which mesh handles them.") (DA4).
+- 12: DA2, DA4 and DA5 as above.
+
+### A.3 Frozen contract
+
+**P1: one new read command.** `list_mesh_apis` in a new `src-tauri/src/commands/mesh.rs`, reusing `presence.rs`'s `GroupLookup` / `lookup_from` (made `pub(crate)`).
+
+```rust
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct MeshApis {
+    pub mesh: String,               // table key: "istio" | "linkerd" | "cilium" | "gamma" | "consul" | "kuma" | "aws-lattice"
+    pub label: String,              // "Istio", "Linkerd", "Cilium", "Mesh routes", "Consul", "Kuma / Kong Mesh", "AWS Gateway API Controller (VPC Lattice)"
+    pub first_class: bool,          // true for istio, linkerd, cilium, gamma
+    pub looked_for: Vec<String>,    // the table's match rules; a rule matches the group itself and its subdomains
+    pub marker_group: String,
+    pub marker_kind: Option<String>,// None for generic rows: any served resource in a matched group counts
+    pub state: String,              // "installed" | "absent" | "unknown"
+    pub message: String,            // "" unless state == "unknown" (verbatim discovery error)
+    pub groups: Vec<MeshGroup>,     // matched groups that resolved, sorted by group; any state
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct MeshGroup {
+    pub group: String,
+    pub preferred_version: String,
+    pub resources: Vec<MeshResource>, // sorted by kind; subresources excluded
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct MeshResource {
+    pub kind: String,
+    pub plural: String,
+    pub version: String,            // preferred version if it serves the kind, else the first version that does
+    pub namespaced: bool,
+}
+```
+
+```ts
+// src/types/k8s.ts
+export interface MeshApis {
+  mesh: string; label: string; first_class: boolean; looked_for: string[];
+  marker_group: string; marker_kind: string | null;
+  state: PresenceState; message: string; groups: MeshGroup[];
+}
+export interface MeshGroup { group: string; preferred_version: string; resources: MeshResource[] }
+export interface MeshResource { kind: string; plural: string; version: string; namespaced: boolean }
+// NamespaceRow gains:
+//   annotations: Record<string, string>;  // metadata.annotations minus kubectl.kubernetes.io/last-applied-configuration
+```
+
+Known-mesh table (Rust data, returned in this order):
+
+| `mesh` | `looked_for` | Marker (group, plural, kind) |
+|---|---|---|
+| `istio` | `istio.io`, `sailoperator.io` | `networking.istio.io`, `virtualservices`, `VirtualService` |
+| `linkerd` | `linkerd.io` | `policy.linkerd.io`, `servers`, `Server` |
+| `cilium` | `cilium.io` | `cilium.io`, `ciliumenvoyconfigs`, `CiliumEnvoyConfig` |
+| `gamma` | `gateway.networking.k8s.io` | `gateway.networking.k8s.io`, `httproutes`, `HTTPRoute` |
+| `consul` | `consul.hashicorp.com` | `consul.hashicorp.com`, any resource |
+| `kuma` | `kuma.io` | `kuma.io`, any resource |
+| `aws-lattice` | `application-networking.k8s.aws` | `application-networking.k8s.aws`, any resource |
+
+Rules (pure functions, each with a test in `mesh::tests`):
+- One `Client::list_api_groups()` call (exists in kube-client 0.95), then `discovery::group` per matched group, concurrently.
+- `list_api_groups` fails: every row `unknown` with the message, `groups: []`. `Err` only when the client cannot be built.
+- State: marker group `Missing` or marker plural not served = `absent`; marker group `Failed` = `unknown` with its message; marker served = `installed`. Generic rows: any matched group served = `installed`; none served and any `Failed` = `unknown`; else `absent`. A non-marker group that fails is left out of `groups`.
+- `version` per resource: walk the versions preferred first; the first version that serves the plural wins.
+
+| Rust param | JS arg | Command | Kind |
+|---|---|---|---|
+| `context: String` | `context` | `list_mesh_apis` | read |
+
+Hook: `useMeshApis(context)` in `useResources.ts`, key `["mesh-apis", ctx]`, `staleTime` 5 min, no `refetchInterval`, `retry: false` (as `useApiPresence`).
+
+**P1 changed, no signature change:** `create_resource_from_yaml` (discovery plural, one `pinned_kind` per create, T3-8); `list_namespaces` rows (`annotations`); `argocd.rs` `k8s_resource_health` (literal plurals for its ten fixed kinds; no discovery call added).
+
+**P1 frontend names.**
+- `MainView` gains `"mesh"`; `MeshPage = "overview" | "istio" | "linkerd" | "cilium" | "other"`; `MeshKindOrigin = Exclude<MeshPage, "overview">`; `MESH_QUERY_KEY` = `["mesh-apis", ctx]` (`resourceQueryKey.ts`).
+- `App.tsx` state `meshPage: MeshPage`, `crdOrigin: MeshKindOrigin | null`; `openMesh(page)`, `openMeshKind(page, crd)`; `handleRefresh` and `activeQueryKey` gain the `mesh` branch (UX 4.4 rule 5). Entry and exit rules: UX 4.4 rules 1 to 8.
+- `Sidebar`: `meshActive?: MeshPage | null`, `onOpenMesh?: (page: MeshPage) => void`; it calls `useMeshApis(currentContext)`. `NavItem` gains `trailing?: string` and sets `aria-current="page"` when active. CRDs row: `active === "crd" || (active === "crd-instances" && !crdOrigin)`.
+- `src/utils/mesh.ts` (pure, `mesh.test.ts`): `meshCrd(g: MeshGroup, r: MeshResource): CRD` (`name` `<plural>.<group>`, `scope` `"Namespaced"` or `"Cluster"`, `versions` and `read_version` = `r.version`, `established: true`, `age: ""`); `meshKindLabel(group, kind)` (UX 8.3 table); `MESH_KINDS` (below); `meshRowWord(rows: MeshApis[]): string | null` over the rows a Sidebar row stands for (one row for Istio, Linkerd and Cilium; every `first_class: false` row for Other meshes): no data yet = `null`; any row `installed` = `null`; else any row `unknown` = `"Unknown"`; else `"Not installed"` (Other meshes: `"None found"`); `enrollment(rows, mesh)`; `isMeshRoute(r: HttpRouteInfo)`.
+- `MESH_KINDS` (group sections; a kind shows only when served):
+  - Istio. Traffic: VirtualService, DestinationRule, Gateway (label "Istio Gateway"), ServiceEntry, Sidecar, WorkloadEntry, WorkloadGroup (`networking.istio.io`). Security: PeerAuthentication, AuthorizationPolicy, RequestAuthentication (`security.istio.io`). Telemetry: Telemetry (`telemetry.istio.io`). Extensions: WasmPlugin (`extensions.istio.io`), EnvoyFilter, ProxyConfig (`networking.istio.io`). Control plane: Istio, IstioRevision, IstioRevisionTag, IstioCNI, ZTunnel (`sailoperator.io`).
+  - Linkerd. Policy: Server, ServerAuthorization, AuthorizationPolicy, MeshTLSAuthentication, NetworkAuthentication (`policy.linkerd.io`). Routes: HTTPRoute (Gateway API; link to Networking), GRPCRoute (`gateway.networking.k8s.io`), HTTPRoute (`policy.linkerd.io`, label "Linkerd HTTPRoute"). Workloads: ExternalWorkload (`workload.linkerd.io`). ServiceProfile (`linkerd.io`) falls to More kinds.
+  - Cilium (curated only). Envoy config: CiliumEnvoyConfig, CiliumClusterwideEnvoyConfig. Policies: CiliumNetworkPolicy, CiliumClusterwideNetworkPolicy (`cilium.io`). Mesh routes: HTTPRoute link, GRPCRoute.
+
+**P2: two new commands** in `crds.rs`, both run `cr_request` first, like the v2.4.1 six.
+
+| Rust param | JS arg | Command | Kind |
+|---|---|---|---|
+| `context: String`, `group: String`, `version: String`, `kind: String`, `plural: String`, `scope: String`, `namespace: String`, `name: String` | `context`, `group`, `version`, `kind`, `plural`, `scope`, `namespace`, `name` (spread from `crdRef(crd)`) | `get_custom_resource_json -> serde_json::Value` (raw object) | read |
+| same, plus `patch: serde_json::Value`, `dry_run: Option<bool>` | same, plus `patch`, `dryRun` | `patch_custom_resource -> String` (`Patch::Merge`; `log_write` with `cr_journal_kind` on a real patch) | write |
+
+- Hooks: `useCustomResourceJson`, `usePatchCustomResource` (`invokeWrite("patch_custom_resource")`, added to `writeBackstop.test.ts`). Create uses the existing create hook (`create_resource_from_yaml`).
+- `ResourceCreator` prop `customKind?: string`; `ResourceEditor` prop `crd?: CRD` (selects the custom-resource read and patch hooks, as `YamlSaveGate` does); registries `MESH_CREATE_FORM` and `MESH_EDIT_FORM`, keyed `<plural>.<group>`; `EDIT_FORM.httproute = HttpRouteEditForm`.
+- Serialisers and transforms are React-free with a `*.test.ts` beside them; the HTTPRoute Service-parent emit is tested for `group: ""`, `kind: Service`, `port` only when set, no `sectionName`, no `hostnames` in mesh mode.
+
+### A.4 RUST-AFFECTING
+
+- P1: new `commands/mesh.rs`; `presence.rs` (`GroupLookup`, `lookup_from` to `pub(crate)`); `namespaces.rs` (`annotations`, test of serialised names updated); `resource_create.rs` and `argocd.rs` (discovery plural); `utils.rs` (delete `kind_to_plural` and its test); `commands/mod.rs`, `lib.rs` (register `list_mesh_apis`).
+- P2: `crds.rs` (`get_custom_resource_json`, `patch_custom_resource`, tests that both refuse an empty or path-steering group before connecting); `lib.rs`.
+
+### A.5 Chunks and file ownership (one owner per file per wave)
+
+| Wave | Task | Agent | Owns | Depends on |
+|---|---|---|---|---|
+| 1 | R1 | rust-engineer | the P1 files in A.4; `docs/claude/resource-types.md`; `docs/claude/writes.md` (create now resolves the plural from discovery) | none |
+| 1 | F1 | frontend-engineer | `src/types/k8s.ts`, `src/hooks/useResources.ts`, `src/utils/mesh.ts` + test, `src/utils/resourceQueryKey.ts`, `src/components/Sidebar.tsx`, new `src/components/mesh/*`, `src/App.tsx`, `src/components/TopBar.tsx`, `src/components/ResourceViews.tsx` (CRDInstanceView origin, HTTPRoutes filter), `src/components/CustomResourcePanel.tsx`, `src/components/DeleteCustomResourceConfirm.tsx`, `src/components/CommandPalette.tsx`, `docs/claude/ui.md`, `docs/claude/key-files.md` (including the `mesh.rs` row, from A.4) | R1's contract only (A.3); the end-to-end check waits for R1 |
+| 2 | review | tech-lead | its checkpoint | wave 1 |
+| 3 | R2 | rust-engineer | `src-tauri/src/commands/crds.rs`, `lib.rs`, `docs/claude/resource-types.md` | v2.5.0 shipped |
+| 3 | F2 | frontend-engineer | `src/components/create/**`, `src/components/edit/**`, `src/components/ResourceCreator.tsx`, `src/components/CustomResourcePanel.tsx`, `src/hooks/useResources.ts`, `src/utils/crds.ts` + test, `src/hooks/writeBackstop.test.ts`, `scripts/check-emit.ts`, `docs/claude/writes.md`, `docs/claude/ui.md` | R2's contract only |
+| 4 | review | tech-lead | its checkpoint | wave 3 |
+
+The main session owns `CHANGELOG.md` and `CLAUDE.md` in every wave. A UX acceptance (`docs/ux/28-v2.5.0-acceptance.md`, then `29-v2.6.0-acceptance.md`, UX doc 27 section 14 as the checklist) runs before each release commit.
+
+### A.6 Doc tasks (same diff as the behaviour)
+
+- `ui.md`: a "Service mesh (v2.5.0)" section (Sidebar rows and trailing words, `mainView` `mesh`, `crdOrigin` rules, states, picker hidden, HTTPRoutes route-type filter); the CRDs section notes the origin. P2: entry points of the forms and the custom resource panel pencil.
+- `resource-types.md`: mesh kinds are objects of the `crd-instances` view, not `ResourceType`s; the discovery-built target and its read-version exception; `list_mesh_apis` rules; P2 the two new CR commands.
+- `writes.md`: P1, `create_resource_from_yaml` resolves the plural from discovery. P2, the HTTPRoute skip reopened for the mesh scope (tier table and "No edit form" line), the custom-resource guided edit (clone, mutate, `mergePatch`, `patch_custom_resource`), the mesh forms.
+- `key-files.md`: new files.
+- `CLAUDE.md` (main session): doc-map row for service mesh; Testing lines for v2.5.0 and v2.6.0.
+- `CHANGELOG.md` `[Unreleased]` (main session). P1 Added: the Service mesh section. P1 Fixed: New on a custom resource list (and the YAML create path) for kinds with an irregular plural (for example `AuthorizationPolicy`, `ServiceEntry`). The `argocd.rs` change is internal and gets no entry.
+
+### A.7 Version
+
+P1 is **v2.5.0** (new Sidebar section and pages); P2 is **v2.6.0** (guided forms). P1 ships alone because P2 needs P1's navigation and adds two write commands. If the K8s 1.36 to 1.38 data-loss fix (`docs/impl/k8s-1.36-1.38-support.md` M1, M2) ships first as v2.4.2, these numbers stand.
+
+### A.8 Gates (every wave)
+
+- `cargo check` and `cargo test --lib` in `src-tauri` (MSVC recipe), `npm run build`, `npx vitest run`, `node --experimental-strip-types scripts/check-emit.ts`.
+- P1: `grep -rn "kind_to_plural" src-tauri/src` returns nothing; `grep -rn "Patch::Strategic" src-tauri/src` returns one hit; no component calls `invoke`; the `ui.md` G2, G5 and G6 greps are clean for the new files (add them to the G5 and G6 lists); `grep -rniw "running\|healthy" src/components/mesh` matches only the negated intro sentence.
+- P2: `writeBackstop.test.ts` lists `patch_custom_resource`; transform tests prove an unmodelled field of a cloned `rules` / `http` / `subsets` element survives; the Service-parent emit test above.
+- Every doc claim grepped against the merged code.
+
+### A.9 Named skips (unchanged unless the user reopens them)
+
+Printer columns (DA5: feasible on kube 0.95, deferred to keep P1 small; "first-class" in this release = brief 4.6 items 1 to 5); per-mesh route attribution (DA4); traffic metrics; control-plane health card; per-pod sidecar badge; mesh rules in Problems; GAMMA edges in the resource map; GRPCRoute as a Networking kind; AuthorizationPolicy forms (P2b); Linkerd policy flow; `garita` command-line tokens; per-kind palette entries.
+
+---
+
+## 0. User decisions
+
+| ID | Question | Answer (2026-12-09) | Status |
+|---|---|---|---|
+| D-U1 | Which meshes? | Istio, Linkerd, Cilium and GAMMA, and "make sure support every service mesh include cloud managed service mesh" (verbatim). | **DECIDED** |
+| D-U2 | Read-only or writes? | "Guided forms too" (the largest option: lists, detail, YAML edit and delete, and guided create and edit forms for key mesh kinds). | **DECIDED** |
+
+How this file reads them:
+- **D-U1.** First-class views for the four named ones. A generic view (list, panel, YAML) for every other mesh in the known-mesh table (section 2.5). Cloud-managed meshes are covered through the API groups they serve in the cluster (section 2.6), so a managed Istio lands in the Istio view with no vendor code.
+- **"Every service mesh", honestly.** Kubernetes has no marker that says "this API group belongs to a mesh". Detection is therefore a data table of known mesh API groups. A mesh in the table is found automatically; adding one is one table row. A mesh not in the table is still reachable through the CRDs page, as today, but the mesh section will not find it. Some offerings are cut or out of reach (section 2.7); the user decided those (A.1).
+- **D-U2.** Phased: P1 read surfaces plus YAML edit and delete, P2 guided create and edit forms for a short named list (section 3). Every hard rule on writes still applies (section 6).
+
+---
+
+## 1. Minimal version first
+
+**P1 adds no new resource kind.** The v2.4.1 machinery already lists the objects of any CRD and opens them in `CustomResourcePanel` (Overview, Summary, Events, YAML; YAML edit through Review & save; delete with a typed confirm; Journal; `can_i` hints; read-only reasons). The mesh section is a curated way into that machinery for a few API groups, plus what only a mesh view knows:
+
+1. A Sidebar section "Service mesh" with fixed rows (section 4.4).
+2. One discovery-backed detection query: which known mesh API groups the cluster serves, at which versions, with which resources.
+3. A page per named mesh: its curated kinds, each opening the existing objects list and panel.
+4. An "Other meshes" page: the same, for every other table row that is found, in plain API-group order (the generic fallback).
+5. GAMMA: mesh routes are HTTPRoutes (and GRPCRoutes) whose parent is a Service. HTTPRoutes stay in Networking; the mesh section links to them filtered to Service parents.
+6. A namespace enrollment card: which namespaces are in which mesh, from namespace labels (and, for Linkerd, an annotation).
+
+**Skipped in P1, with when to add:**
+- Mesh traffic metrics (golden signals, Kiali-like graph): add when a user asks; the Prometheus proxy path (`pods-logs.md` → External observability) is the only allowed route.
+- Control-plane health card (istiod, linkerd-destination, cilium-operator readiness): the Pods page already shows those pods. Add when asked.
+- Per-pod "has sidecar" badge in the Pods table: add with the enrollment card's second iteration.
+- Mesh rules in Health → Problems (for example a VirtualService pointing at a missing subset): add later under `health.md` rules (pure Rust, read-only, deterministic).
+- GAMMA edges in the resource map: `map.rs` `route_edges` keeps only `Gateway` parents, so a route with a `Service` parent draws no `attaches-to` edge (its backend edges still draw). Named skip.
+- GRPCRoute as a Networking kind: P1 lists it only through the generic machinery on the mesh pages. Promote when asked.
+- `garita <mesh>` command-line tokens and command-palette create actions: navigation rows in the palette only.
+- Multi-cluster mesh views: deferred with every multi-cluster view (`open-items.md`).
+
+---
+
+## 2. Findings that shape the design
+
+### 2.1 The v2.4.1 Sidebar decision, and why a mesh section does not reverse it
+
+v2.4.1 removed the Sidebar's Custom Resources tree (CHANGELOG 2.4.1 Changed; `docs/impl/v2.4.1-tasks.md` D1, D22, Q1). That tree had one row per API group and one per CRD kind, generated from `list_crds`, unbounded, with an always-mounted 60 s CRD poll. Q1 option D ("A, plus a slim sidebar entry") was offered and not chosen.
+
+A mesh section keeps that decision intact if it obeys three rules. The UX doc must keep all three:
+1. **Fixed, curated rows.** The row count never grows with the cluster's CRDs. Precedent: the GitOps section's fixed CRD-backed rows (ArgoCD, Flux).
+2. **No per-CRD row in the Sidebar.** Mesh kinds are listed inside the mesh pages, never as Sidebar rows. Generic meshes appear only inside the "Other meshes" page.
+3. **No `useCRDs` observer in the Sidebar.** Row state comes from the one detection query, cached like `useApiPresence` (5 min `staleTime`, no `refetchInterval`, refreshed by the TopBar refresh and a context switch).
+
+The CRDs page stays the place for every CRD. The mesh section is a lens on a few API groups and must not grow into a second CRD browser.
+
+### 2.2 Gateway API code today: what is Gateway API and what is mesh
+
+Nothing in `src/` or `src-tauri/src/` is mesh-specific today. The only hits for istio, linkerd or cilium are the NetworkPolicy view's note about Cilium policies (`NetpolView.tsx`) and a `Mesh` parent kind in a `map.rs` test fixture.
+
+| Site | What it does | Class |
+|---|---|---|
+| `gateway.rs` `list_gateways`, `gateway_api_resource` | Lists `gateway.networking.k8s.io/v1` Gateways. | Gateway API. An Istio ambient waypoint is a Gateway (class `istio-waypoint`), so it shows here; it stays a Gateway row. |
+| `gateway.rs` `list_http_routes` | Lists HTTPRoutes; `parent_refs` as `Kind/name`, default kind `Gateway`. | **Both.** Parent kind `Gateway` = ingress route; parent kind `Service` = GAMMA mesh route. Today they are mixed in one list; a mesh route already shows `Service/<name>` in the Parent column. |
+| `gateway.rs` `list_gateway_classes` | Gateway create form picker. | Gateway API. |
+| `presence.rs` keys `gw`, `httproute` | Discovery presence of the two plurals. | Gateway API; also the GAMMA prerequisite. |
+| `map.rs` `route_edges` | `attaches-to` edges for `Gateway` parents only. | Gateway API; GAMMA named skip (section 1). |
+| `Sidebar.tsx`, `CommandPalette.tsx`, `App.tsx`, `ResourceViews.tsx` (`gw`, `httproute`) | Networking rows and views. | Gateway API views; GAMMA routes are listed here too. |
+| `create/forms/networking.tsx` HTTPRoute form | `parentRefs` are `{ name, sectionName }` with no kind; backend `weight` is supported. | Gateway-parent only today. P2 adds the Service parent. |
+| `resourceTemplates.ts`, `kubectlEquiv.ts`, `kindToResourceType.ts`, `resourceQueryKey.ts`, `resourceMap.ts`, `UnusedPage.tsx`, `MapPage.tsx` | Per-kind rows for `gw` and `httproute`. | Gateway API; unchanged by this plan. |
+
+### 2.3 Where GAMMA lives
+
+GAMMA is not a mesh; it is the Gateway API used for east-west traffic, implemented by Istio, Linkerd and Cilium. One route object, one home:
+- **HTTPRoutes stay in Networking → HTTPRoutes.** That view gains a way to show only mesh routes (parent kind `Service`). No second HTTPRoute list.
+- **The mesh section links there.** The Overview shows the number of mesh routes and opens HTTPRoutes filtered to them. A mesh page may show the routes its own controller accepted, if section 5 ships `status.parents[].controllerName` (for example Istio's `istio.io/gateway-controller`); otherwise it shows all mesh routes with a note.
+- **GRPCRoute** is not a Garita kind. Linkerd and Cilium both use it for GAMMA, so the mesh pages list `gateway.networking.k8s.io` `grpcroutes` through the generic objects list (P1).
+- Gateways (including Istio waypoints) stay in Networking → Gateways.
+
+### 2.4 Detection rules
+
+- **Discovery, never `list_crds`.** `list_crds` needs a cluster-wide `list customresourcedefinitions`, which namespace-scoped users often lack. Discovery is normally open to every authenticated user. Detection = one API-group list call plus `discovery::group` per matched group, with the `presence.rs` rules: never `Err` for one group (only for client construction); a discovery error is state `unknown` with the verbatim message.
+- **Never hardcode a mesh CRD version** (the `argoproj.io` rule). Every list, read, write and form takes the version from discovery.
+- **"APIs found", never "mesh running".** Discovery proves an API is served, not that a control plane is up. Two known false positives:
+  - AKS does not delete Istio CRDs when the add-on is disabled (Microsoft Learn, `istio-deploy-addon`).
+  - Every cluster that runs Cilium as its CNI serves `cilium.io`, mesh features on or off. Cilium's GAMMA needs `kubeProxyReplacement=true` and `gatewayAPI.enabled=true` (docs.cilium.io), Helm values Garita cannot read. The Cilium row and page must say so.
+- **Marker resource per mesh.** A mesh counts as found when its marker resource is served (table in 2.5), not when any group with the suffix exists.
+
+### 2.5 Known-mesh table (data, one row per mesh)
+
+Group match rule: the group equals the listed name or ends with `.` plus it. The "first-class" column is defined in section 4.6.
+
+| Key | Label | API groups | Marker resource | View |
+|---|---|---|---|---|
+| `istio` | Istio | `*.istio.io` (`networking`, `security`, `telemetry`, `extensions`); `sailoperator.io` for OpenShift Service Mesh 3 control-plane objects (group name to verify at freeze) | `virtualservices` in `networking.istio.io` | first-class |
+| `linkerd` | Linkerd | `linkerd.io`, `*.linkerd.io` (`policy`, `workload`) | `servers` in `policy.linkerd.io` | first-class |
+| `cilium` | Cilium | `cilium.io`, curated kinds only (Envoy config and Cilium network policies; the CNI internals such as CiliumNode stay on the CRDs page) | `ciliumenvoyconfigs` | first-class, with the CNI caveat (2.4) |
+| `gamma` | Gateway API for mesh (GAMMA) | `gateway.networking.k8s.io` | `httproutes` (existing `httproute` presence key) | first-class (2.3) |
+| `consul` | Consul | `consul.hashicorp.com` | `serviceintentions` | generic |
+| `kuma` | Kuma / Kong Mesh | `kuma.io` | `meshes` (to verify at freeze) | generic |
+| `aws-lattice` | AWS Gateway API Controller (VPC Lattice) | `application-networking.k8s.aws` | `targetgrouppolicies` | generic; its Gateways and HTTPRoutes use the Networking views |
+| `osm` | Open Service Mesh | `*.openservicemesh.io` (to verify) | to verify | **cut (Q1)**; not in the A.3 table |
+
+### 2.6 Cloud-managed meshes
+
+| Offering | What it serves in the cluster | Where it lands | Evidence |
+|---|---|---|---|
+| GKE Cloud Service Mesh (`TRAFFIC_DIRECTOR`) | Istio APIs, Gateway API, and Google Cloud APIs | Istio page; Gateway API views; GAMMA | Google Cloud managed control plane overview: configured with "Istio APIs, Gateway API, or Google Cloud APIs"; managed `ISTIOD` and the in-cluster control plane deprecated, date 2026-09-28. **Inference, not stated:** the Google Cloud API configuration lives in Google Cloud, not as Kubernetes objects, so Garita cannot see it. |
+| AKS Istio-based add-on | Upstream Istio CRDs; blocked: ProxyConfig, WorkloadEntry, WorkloadGroup, IstioOperator, WasmPlugin; no ambient mode | Istio page | Microsoft Learn `istio-about` (updated 2026-11-20). Injection needs `istio.io/rev=asm-X-Y`; `istio-injection=enabled` makes injection skip the namespace (`istio-deploy-addon`), so the enrollment card must read `istio.io/rev`. Gateway API is documented for ingress (`istio-gateway-api`, updated 2026-12-08); that page does not mention GAMMA, so AKS GAMMA support is **unverified**. |
+| OpenShift Service Mesh 3 | Upstream Istio (Sail Operator), no longer Maistra | Istio page | Red Hat OSSM 3 GA blog (Istio 1.24 based; IstioRevision and IstioRevisionTag CRDs). |
+| AWS VPC Lattice via the AWS Gateway API Controller | Gateway API Gateways and HTTPRoutes, plus `application-networking.k8s.aws` kinds | Networking views; generic row | Controller docs (`gateway-api-controller.eks.aws.dev`). |
+| HashiCorp Consul | `consul.hashicorp.com/v1alpha1` | generic | HashiCorp Consul CRD docs. |
+| Kong Mesh (Kuma) | `kuma.io` | generic | Kuma and Kong Mesh policy docs. |
+
+### 2.7 Cut candidates (decided 2026-12-10, Q1: App Mesh, OSSM 2.x and Open Service Mesh are cut)
+
+| Offering | Recommendation | Why | Evidence strength |
+|---|---|---|---|
+| AWS App Mesh (`appmesh.k8s.aws`) | Cut | AWS ended support on 2026-09-30; console and resources are no longer reachable. AWS points to ECS Service Connect, which is not Kubernetes. | AWS App Mesh docs: firm. |
+| OpenShift Service Mesh 2.x (`maistra.io`) | Cut | 2.6 end of life 2026-03-12; OSSM 3 replaced it and is covered by the Istio page. | One Red Hat blog post (German edition): weak, verify. |
+| Open Service Mesh | Cut, or keep as one generic row until 2027 | Upstream archived; the AKS OSM add-on retires 2027-09-30. A generic row costs one table line. | Azure retirement notice seen only through a mirror and the docs.azure.cn page: medium. |
+| Google Cloud service-routing APIs | Out of reach | Not Kubernetes objects (inference above). | Inference. |
+| ECS Service Connect | Out of scope | Not Kubernetes. | AWS docs. |
+
+---
+
+## 3. Phases
+
+**P1: read surfaces plus YAML edit and delete.** Section 1 items 1 to 6. Writes are only the ones `CustomResourcePanel` already has (YAML Review & save through the PREVIEW-GATE, delete with Background propagation), so P1 adds no write command.
+
+**P2: guided create and edit forms.** The list is short on purpose; each kind gets a create form and an edit form (the "no edit form without a create form" rule):
+
+| # | Kind | Forms | Why this one |
+|---|---|---|---|
+| 1 | HTTPRoute with a Service parent (GAMMA) | Extend the existing create form: parent kind Gateway or Service | One form serves Istio, Linkerd and Cilium mesh routing, including weighted canary backends (the form already has `weight`). |
+| 2 | Istio VirtualService | Create + edit | The daily Istio task: routing and traffic split. |
+| 3 | Istio DestinationRule | Create + edit | Subsets and TLS mode; the other half of a canary. |
+| 4 | Istio PeerAuthentication | Create + edit | mTLS mode (namespace-wide or by selector); small, high value. |
+| 5 (P2b, decided Q3) | Istio AuthorizationPolicy | Create + edit | Access control; users get it wrong in YAML, but rules are nested lists. |
+
+Not in P2, and why: Linkerd authorization needs three linked objects (Server, AuthorizationPolicy, MeshTLSAuthentication), which is a flow, not a form; Cilium mesh routing is GAMMA (form 1) and CiliumEnvoyConfig is raw Envoy configuration, where YAML is better; generic meshes stay YAML only.
+
+**An HTTPRoute edit form is not implied by "Guided forms too".** `writes.md` names HTTPRoute as a kind with no edit form ("nested list-of-list; YAML is better"). A narrow weight-only edit form (the canary step "move 10 % to 50 %") would reopen that skip: user call (section 8, Q2). **Decided (Q2):** reopened for the mesh scope; field set frozen in A.2 T3-1.
+
+**Later (backlog, not scheduled):** the P1 skips in section 1; Linkerd policy flow; Kiali-style traffic graph.
+
+---
+
+## 4. UX brief (U1)
+
+This section is self-contained. Write `docs/ux/27-service-mesh-nav.md` from it. Where the UX needs data that section 5 does not list, write it as a "data ask"; T3 decides.
+
+### 4.1 Goal
+
+A cluster operator who runs a service mesh opens Garita and, from a new Sidebar section, sees which mesh APIs the cluster serves, which namespaces are enrolled, the mesh's configuration objects grouped the way the mesh documents them, and the mesh routes. They can read any object, edit its YAML through the existing review, delete it, and (P2) create or edit the key kinds with guided forms.
+
+### 4.2 Decided (do not reopen)
+
+- Meshes: Istio, Linkerd, Cilium and GAMMA first-class; every other mesh in the known-mesh table through one generic page; cloud-managed meshes land by API group (section 2.6). Cut candidates are the user's call (section 2.7).
+- Writes: P1 YAML edit and delete; P2 guided forms for the kinds in section 3.
+- The CRDs page stays as it is and remains the way to reach any CRD not in the table.
+- Detection wording says "APIs found" or "Not installed", never "running" or "healthy".
+
+### 4.3 What already exists (reuse, do not redesign)
+
+- **Sidebar.** `SidebarSection` + `NavItem` (`Sidebar.tsx`). `NavItem` has no disabled state today; Gateways, ArgoCD and Flux rows are never disabled: when their CRDs are absent, the page shows a "Not installed" card.
+- **List states** (`utils/viewState.ts`, `ViewState.tsx`): Not installed, No access (403, no Retry), Nothing here ("couldn't confirm" subtitle when presence is unknown), Error (with Retry). A skeleton stays while presence loads, so Nothing here never flashes.
+- **Objects list and panel** (v2.4.1, `ui.md` → CRDs page and custom resource panel): list with Name, Namespace, Age; row trash; panel with Overview, Summary (conditions, only `Ready` coloured; labels; annotations; Managed by), Events, YAML (Neat, Find, Copy, Edit, Review & save); `DeleteCustomResourceConfirm` with typed name for cluster-scoped objects. Disabled-with-reason rules: read-only first ("Read-only mode."), then an explicit RBAC denial (`crDeniedReason`), never hidden.
+- **Namespaces page** rows carry labels (not annotations).
+- **HTTPRoutes list** (Networking) with a Parent column that already shows `Service/<name>` for a mesh route; the HTTPRoute create form (P2 extends it).
+- **Create and edit hosts**: TopBar New / `⌘N` with guided form plus YAML mode; `ResourceEditor` with the merge-patch diff preview.
+
+### 4.4 Proposed Sidebar shape (default; U1 may change it with a reason)
+
+Section **"Service mesh"**, placed after Networking, fixed rows:
+1. **Overview**: always enabled.
+2. **Istio**, 3. **Linkerd**, 4. **Cilium**: one row each.
+5. **Other meshes**: every found table row that is not first-class.
+
+GAMMA has no row of its own (section 2.3). Compare this with the one-row alternative ("Service mesh" opens one page with a tab per mesh) and pick one; the trade-off is one-click access to the mesh the user runs versus two to four rows that show "Not installed" on most clusters.
+
+**Absent mesh rows: shown, not hidden.** U1 decides whether such a row is (a) enabled and opens the page's "Not installed" state, as Gateways, ArgoCD and Flux do today, or (b) visibly disabled. Either way:
+- The row stays in the tab order (`aria-disabled`, never the `disabled` attribute), and the reason is reachable by keyboard and screen reader, not only in a hover tooltip. This is the v2.4.0 lesson (the namespace trash that `visibility: hidden` took out of the tab order).
+- The reason names what was looked for, for example "Istio APIs not found in this cluster (looked for networking.istio.io)".
+- While detection loads, rows show neither state (no flash).
+- Detection `unknown` (discovery failed) is its own state with the verbatim message, not "Not installed".
+
+### 4.5 Navigation constraint (U1 decides, T3 freezes)
+
+Opening a mesh kind reuses the v2.4.1 objects list (`crd-instances`). Today that view lights up the **CRDs** Sidebar row (`active === "crd" || active === "crd-instances"`), and its back button reads **All CRDs** and goes to the CRDs page. From a mesh page both are wrong. Specify: which Sidebar row is highlighted, what the back control says and where it goes, the breadcrumb, and what a context switch shows (today: "Pick a CRD on the CRDs page to see its objects." with **Open CRDs**).
+
+### 4.6 "First-class" means this checklist (generic meshes get only items 1 and 2)
+
+1. Detection state and the API groups found, with versions (from discovery).
+2. Kinds listed and each opens the objects list and panel; YAML edit and delete.
+3. Curated kind order and labels in the mesh's own groupings (Istio: Traffic, Security, Telemetry, Extensions, Control plane; Linkerd: Policy, Routes (Gateway API), Workloads; Cilium: Envoy config, Policies, Mesh routes). Kinds the cluster serves but the curated list does not name are appended, so a new upstream kind shows without a code change (Cilium excepted: curated only, see 2.5).
+4. Namespace enrollment: Istio `istio-injection=enabled`, `istio.io/rev=<rev>` (AKS requires this), `istio.io/dataplane-mode=ambient`; Linkerd `linkerd.io/inject: enabled` (an **annotation**, not a label: data ask in 5); Cilium has no per-namespace enrollment, so say so instead of showing an empty card.
+5. Mesh routes for that mesh (GAMMA, section 2.3).
+6. Columns beyond Name, Namespace, Age for the kinds' lists, if section 5's printer-column option holds at the freeze (for example VirtualService Hosts and Gateways, PeerAuthentication Mode). Design the list both with and without them.
+
+### 4.7 States to specify (every page)
+
+| State | Where |
+|---|---|
+| Detection loading | Sidebar rows and every page |
+| Detection `unknown` (verbatim discovery error) | Rows and pages |
+| Not installed (marker resource not served) | Mesh pages; Overview row per mesh |
+| APIs found but no objects (Nothing here) | Each kind list |
+| No access (403 on a list) | Each kind list; enrollment card (namespaces list denied) |
+| Error with Retry | Each list and card |
+| CRD not established or no served version | Kind entry (`crdInstancesReason` wording) |
+| Read-only mode | Every write control: disabled, "Read-only mode." wins over RBAC |
+| RBAC denied (`can_i` explicit `allowed: false` only; errors allow) | Edit, Review & save, Delete; P2 Create and form Save |
+| Zero meshes found | Overview: what Garita looks for, and the CRDs page for anything else |
+| Several meshes found (for example Cilium CNI plus Istio) | Overview; normal, not a warning |
+| Cilium found | Its caveat: mesh features depend on Helm settings Garita cannot read |
+| Context switch | Selection cleared; no panel or confirm aimed at the old cluster |
+
+### 4.8 P2 form flows to design
+
+For each kind in section 3: the fields, their order, validation messages, which fields are immutable on edit (shown disabled with a reason, never omitted), and the empty and error states. Rules the design must keep:
+- Create reports YAML; the YAML toggle shows exactly what is sent (one way: form to YAML; no YAML back to form).
+- Edit is clone, mutate, merge patch, previewed as a diff before save. Arrays are replaced whole: a form that edits one route rewrites that whole list, which the diff shows.
+- `apiVersion` is shown read-only and comes from discovery.
+- The managed-by banner (ArgoCD or Flux) shows on edit and does not block saving.
+- Create is disabled with a reason in read-only mode or on an explicit `create` denial.
+- HTTPRoute with a Service parent: verify the parent fields (a Service parent uses `port` where a Gateway parent uses `sectionName`) and the hostname rules against the Gateway API mesh documentation; T3 re-checks.
+- PeerAuthentication: show the effect of scope (no selector = whole namespace; in the mesh root namespace = whole mesh).
+- Copy: the UI says "Merge", never "Apply".
+
+### 4.9 Copy and naming traps
+
+- Istio has its own `Gateway` kind (`networking.istio.io`). It must never read as the Networking "Gateways" row (Gateway API). Label it "Istio Gateway" or similar wherever both can appear.
+- Linkerd has two HTTPRoute kinds (`policy.linkerd.io` legacy, still supported, and Gateway API). Tell them apart in labels.
+- "Mesh routes" or "GAMMA routes": pick one term and use it in the Overview, the HTTPRoutes filter and the mesh pages.
+
+### 4.10 Accessibility and visual rules
+
+Type floor 10.5 px (the Sidebar headings are a documented 10 px exception), no `dim` for text (use `mute`), visible focus rings in both themes, role-named colour tokens only, every `ConfirmModal` with `contextLabel` / `contextColor`, disabled controls focusable with their reason.
+
+### 4.11 Deliverable
+
+`docs/ux/27-service-mesh-nav.md`: the Sidebar shape and its rationale; the Overview, mesh page and Other meshes page layouts; the navigation answers (4.5); the state table filled with exact copy; the P2 form flows; the data asks; and acceptance checks a reviewer can run.
+
+---
+
+## 5. Contract sketch (superseded by A.3; kept as history)
+
+**P1 detection (one new command).** Rust `list_mesh_apis(context: String) -> Result<Vec<MeshApis>, String>`; JS `invoke("list_mesh_apis", { context })` from a `useMeshApis` hook in `useResources.ts`.
+
+```rust
+pub struct MeshApis {
+    pub mesh: String,           // table key: "istio" | "linkerd" | "cilium" | "gamma" | "consul" | ...
+    pub state: String,          // "installed" | "absent" | "unknown" (marker resource rule)
+    pub message: String,        // "" unless state == "unknown" (verbatim discovery error)
+    pub groups: Vec<MeshGroup>, // matched groups that are served
+}
+pub struct MeshGroup {
+    pub group: String,
+    pub version: String,        // preferred served version
+    pub resources: Vec<MeshResource>,
+}
+pub struct MeshResource {
+    pub kind: String,
+    pub plural: String,
+    pub namespaced: bool,
+}
+```
+```ts
+export interface MeshApis { mesh: string; state: PresenceState; message: string; groups: MeshGroup[] }
+export interface MeshGroup { group: string; version: string; resources: MeshResource[] }
+export interface MeshResource { kind: string; plural: string; namespaced: boolean }
+```
+
+**Freeze questions for T3:**
+1. **Read version.** v2.4.1 reads a CRD's objects at its storage version everywhere (`crdReadVersion`). Discovery gives the preferred version, which can differ, so one object could be read at two versions. Options: build the target from `list_crds` when the user may list CRDs and from discovery otherwise; or accept the preferred version for the mesh pages and document it.
+2. **Objects-list target.** The CR commands take `group, version, kind, plural, scope` flat, so a discovery-built `CRD` value (`name` = `<plural>.<group>`) can drive them, and it passes the panel host rule (`selectedCr.crd.name === crdTarget.name`). Decide this against the navigation answer: a distinct view id, or an origin flag on `crd-instances`.
+3. **Printer columns.** The API server can return the CRD's printer columns as a Table (`Accept: application/json;as=Table;v=v1;g=meta.k8s.io`). That gives first-class columns for every mesh kind with no per-kind Rust. Feasibility on kube 0.95 is unchecked; the fallback is Name, Namespace, Age.
+4. **Enrollment data.** `NamespaceRow` has `labels` only. Linkerd needs one annotation: an additive struct field, either `annotations` or a narrow `mesh_injection` value.
+5. **Mesh routes.** Filtering `parent_refs` by the `Service/` prefix works today. Per-mesh routes need `status.parents[].controllerName`: an additive field on `HttpRouteInfo`.
+
+**P2 writes (sketch).**
+- `CREATE_FORM` and `EDIT_FORM` are keyed by `ResourceType`; mesh kinds are not one. Recommended: key mesh forms by `<plural>.<group>` on the custom-resource path, so no kind joins the per-kind tables and no version is hardcoded. The alternative, promoting each kind to a `ResourceType`, puts it in every per-kind site and in `gvk_for` with a hardcoded version, which clashes with the discovery rule.
+- Create must resolve the plural from discovery. `create_resource_from_yaml` uses `kind_to_plural`, which turns `AuthorizationPolicy` into `authorizationpolicys` and would 404 (section 7).
+- New write commands (names to freeze): `create_custom_resource` and `patch_custom_resource` (`cr_request` first, `Patch::Merge`, `dry_run: Option<bool>`), plus a raw JSON read for the edit base. All go through `invokeWrite`, are added to `writeBackstop.test.ts`, and log to the Journal.
+- `useCustomResourcePermissions` checks `update` and `delete`; P2 adds `create`.
+
+| Rust param | JS arg | Command |
+|---|---|---|
+| `context: String` | `context` | `list_mesh_apis` |
+| `dry_run: Option<bool>` | `dryRun` | P2 create and patch commands |
+
+---
+
+## 6. Hard-rule check
+
+| Rule | How this plan keeps it |
+|---|---|
+| Optional params are `Option<T>` | P2 `dry_run: Option<bool>`; P1 adds no optional param. |
+| Five silent tables | Recommended path adds no `ResourceType`; if T3 promotes a kind, `resource-types.md` → Adding a New Resource Type applies in full. |
+| Never hardcode a CRD version | Discovery everywhere; forms read `apiVersion` from discovery. |
+| Guided edit = clone, mutate, `mergePatch`, `Patch::Merge`; no SSA | P2 forms; `grep -rn "Patch::Strategic" src-tauri/src` stays one hit. |
+| No edit form without a create form | Every P2 kind gets both; HTTPRoute edit stays a user call. |
+| Every write through `invokeWrite` | P1 reuses existing write hooks; P2 adds hooks there. |
+| PREVIEW-GATE on YAML Save | `YamlSaveGate` custom-resource path, unchanged. |
+| Plurals from discovery | P2 create uses discovery (section 5). |
+| `can_i` fails open; denied = disabled with reason | Existing `useCustomResourcePermissions`, plus `create`. |
+| Deletes send Background | `delete_custom_resource` already does. |
+| `ConfirmModal` context | `DeleteCustomResourceConfirm` already does. |
+| Secrets | Mesh objects name Secrets (for example DestinationRule `credentialName`) but no mesh view reads Secret data. |
+| `panic = "abort"` parsers | New discovery and JSON code has no `unwrap`, `expect` or indexing. |
+| UI says "Merge" | Section 4.8. |
+| Docs and CHANGELOG in the same diff | Each P1 and P2 task updates `ui.md`, `resource-types.md`, `writes.md` and `[Unreleased]`. |
+
+---
+
+## 7. Pre-existing findings (not in this plan's scope; for the main session)
+
+1. `create_resource_from_yaml` (`resource_create.rs`) builds the plural with `kind_to_plural`, against the hard rule "resolve plurals from discovery, never `kind_to_plural`". Kinds outside its irregular arms get a wrong plural (`AuthorizationPolicy` to `authorizationpolicys`, `ServiceEntry` to `serviceentrys`). `argocd.rs:305` uses it too (only for ten fixed built-in kinds, so no live bug there). **Now in scope: fixed in P1 (A.2 T3-8).**
+2. The Gateway API kinds hardcode `gateway.networking.k8s.io/v1` (`gateway.rs`, `pods.rs` delete and get arms, `resource_edit.rs` `gvk_for`). Lower risk (v1 is GA), but it is the pattern the discovery rule forbids for other CRD groups.
+
+---
+
+## 8. Still open
+
+| ID | Question | Owner |
+|---|---|---|
+| Q1 | Cut list in section 2.7: App Mesh, OSSM 2.x, Open Service Mesh. | **Resolved (A.1):** all three cut. |
+| Q2 | Reopen the HTTPRoute edit-form skip for a weight-only edit form? | **Resolved (A.1):** reopened for the mesh scope (A.2 T3-1). |
+| Q3 | AuthorizationPolicy forms in P2 or later (P2b)? | **Resolved (A.1):** P2b. |
+| Q4 | Accept "every service mesh" = the known-mesh table plus the CRDs page for the rest? | **Resolved (A.1):** accepted. |
+| Q5 | Freeze questions 1 to 5 in section 5. | **Resolved (A.2, A.3):** 1 = T3-4; 2 = T3-5; 3 = DA5 deferred; 4 = DA3; 5 = DA4 deferred, `Service/` filter ships. |
+
+---
+
+## Sources
+
+- AWS App Mesh end of support: https://docs.aws.amazon.com/app-mesh/latest/userguide/concepts.html
+- Google Cloud Service Mesh managed control plane: https://docs.cloud.google.com/service-mesh/docs/managed-control-plane-overview
+- AKS Istio add-on: https://learn.microsoft.com/en-us/azure/aks/istio-about ; https://learn.microsoft.com/en-us/azure/aks/istio-deploy-addon ; https://learn.microsoft.com/en-us/azure/aks/istio-gateway-api
+- AKS Open Service Mesh retirement (mirror of the Azure notice): https://mc.merill.net/message/AZ-open-service-mesh-add-on-for-aks-will-be-retired-on-september-30-2027
+- OpenShift Service Mesh 3: https://www.redhat.com/en/blog/introducing-red-hat-openshift-service-mesh-3 ; 2.6 end of life: https://www.redhat.com/de/blog/introducing-openshift-service-mesh-31
+- Linkerd Gateway API: https://linkerd.io/docs/features/gateway-api/
+- Cilium GAMMA: https://docs.cilium.io/en/stable/network/servicemesh/gateway-api/gamma/
+- Istio waypoints (Gateway API): https://istio.io/latest/docs/ambient/usage/waypoint/
+- Consul CRDs: https://developer.hashicorp.com/consul/docs/connect/k8s/crds
+- Kuma policies: https://kuma.io/docs/2.8.x/policies/meshtrafficpermission/
+- AWS Gateway API Controller: https://www.gateway-api-controller.eks.aws.dev/dev/api-types/target-group-policy/
