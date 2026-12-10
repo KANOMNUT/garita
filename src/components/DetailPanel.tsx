@@ -321,7 +321,7 @@ function MetricsTab({ pod, podMetrics, isLoading, error, context }: {
             <div key={m.label} className="rounded-xl bg-card/70 ring-1 ring-edge hairline p-3">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11.5px] text-mute">{m.label}</span>
-                <span className="mono text-[11px] text-ink">{m.value != null ? `${m.value}${m.unit} request` : "no request"} ·{den != null ? `${den}${m.unit} limit` : "no limit"}</span>
+                <span className="mono text-[11px] text-ink">{m.value != null ? `${m.value}${m.unit} request` : "no request"} · {den != null ? `${den}${m.unit} limit` : "no limit"}</span>
               </div>
               {den != null && m.value != null && <Bar value={m.value} limit={den} color={m.color} label={`${Math.round((m.value / den) * 100)}%`} />}
             </div>
