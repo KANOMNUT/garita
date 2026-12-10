@@ -1,5 +1,7 @@
 # kube-rs Upgrade Plan: 0.88 → 0.95
 
+> **Superseded** by `docs/impl/k8s-1.36-1.38-support.md` section 8 (the kube 5.3 / k8s-openapi 0.29 bump, v2.4.2). Kept as the record of the 0.88 to 0.95 upgrade.
+
 ## 1. Executive Summary
 
 | Item | Detail |

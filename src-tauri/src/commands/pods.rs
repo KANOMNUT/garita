@@ -153,14 +153,15 @@ pub struct PodResources {
 /// hugepages only, or quantities that do not parse all give `None`.
 fn pod_level_resources(pod: &K8sPod) -> Option<PodResources> {
     let res = pod.spec.as_ref()?.resources.as_ref()?;
-    let get = |side: &Option<std::collections::BTreeMap<String, k8s_openapi::apimachinery::pkg::api::resource::Quantity>>, key: &str| {
-        side.as_ref().and_then(|m| m.get(key)).map(|q| q.0.clone())
-    };
+    type Side = Option<std::collections::BTreeMap<String, k8s_openapi::apimachinery::pkg::api::resource::Quantity>>;
+    fn get<'a>(side: &'a Side, key: &str) -> Option<&'a str> {
+        side.as_ref().and_then(|m| m.get(key)).map(|q| q.0.as_str())
+    }
     let pr = PodResources {
-        cpu_request_m: get(&res.requests, "cpu").and_then(|q| parse_cpu_millis(&q)),
-        mem_request_mi: get(&res.requests, "memory").and_then(|q| parse_mem_mib(&q)),
-        cpu_limit_m: get(&res.limits, "cpu").and_then(|q| parse_cpu_millis(&q)),
-        mem_limit_mi: get(&res.limits, "memory").and_then(|q| parse_mem_mib(&q)),
+        cpu_request_m: get(&res.requests, "cpu").and_then(parse_cpu_millis),
+        mem_request_mi: get(&res.requests, "memory").and_then(parse_mem_mib),
+        cpu_limit_m: get(&res.limits, "cpu").and_then(parse_cpu_millis),
+        mem_limit_mi: get(&res.limits, "memory").and_then(parse_mem_mib),
     };
     let any = pr.cpu_request_m.is_some() || pr.mem_request_mi.is_some() || pr.cpu_limit_m.is_some() || pr.mem_limit_mi.is_some();
     any.then_some(pr)

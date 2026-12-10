@@ -209,7 +209,7 @@ pub async fn read_capped<R: futures::AsyncRead + Unpin>(r: R, max: usize) -> Res
     String::from_utf8(buf).map_err(|_| ProxyErr::Other("response is not UTF-8".to_string()))
 }
 
-// ponytail: kube 0.95 handle_api_errors still reads 4xx/5xx bodies whole; switch to Client::send with own status handling and a limited body read if a backend ever sends huge error pages
+// ponytail: kube 5.3 handle_api_errors still reads 4xx/5xx bodies whole; switch to Client::send with own status handling and a limited body read if a backend ever sends huge error pages
 pub async fn proxy_get(client: &kube::Client, target: &ServiceTarget, path: &str) -> Result<String, ProxyErr> {
     let mut b = http::Request::get(path).header("Accept", "application/json");
     match target.tenant.as_deref() {

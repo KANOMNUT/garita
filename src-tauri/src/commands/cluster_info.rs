@@ -337,13 +337,13 @@ async fn probe_cluster_access(context: &str) -> Result<ClusterAccess, String> {
                 ..Default::default()
             })
         }
-        // The exec-plugin failure this whole hint bank exists for (missing
-        // gke-gcloud-auth-plugin / aws-iam-authenticator / kubelogin binary) does NOT surface
-        // from `client_for_context()` above — building a `Client` only parses config. kube-rs
-        // runs the exec plugin lazily on the first real request, so it lands here as
-        // `kube::Error::Auth` (AuthExecStart/AuthExecRun/… in kube-client's auth module), not as
-        // an `Api` HTTP error. Route it through `friendly_auth_error` before falling through to
-        // the generic classification.
+        // A missing exec plugin (gke-gcloud-auth-plugin / aws-iam-authenticator / kubelogin
+        // binary) normally fails `client_for_context()` above: kube runs the plugin while it builds
+        // the client (`auth_layer` -> `Auth::try_from` -> `auth_exec`) and the first arm routes that
+        // text through `friendly_auth_error`. A `kube::Error::Auth` that reaches here comes from a
+        // request, i.e. a failed token refresh (AuthExecStart/AuthExecRun/… in kube-client's auth
+        // module), not an `Api` HTTP error. Route it through `friendly_auth_error` before falling
+        // through to the generic classification.
         Err(kube::Error::Auth(auth_err)) => {
             let msg = auth_err.to_string();
             let message = friendly_auth_error(&msg).unwrap_or(msg);

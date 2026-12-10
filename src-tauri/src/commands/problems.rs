@@ -119,29 +119,16 @@ struct Cond {
     message: String,
 }
 
-/// Condition `type`/`status` are `String` on some k8s-openapi types and `Option<String>` on the apps ones.
-trait CondString {
-    fn cond_string(&self) -> String;
-}
-impl CondString for String {
-    fn cond_string(&self) -> String {
-        self.clone()
-    }
-}
-impl CondString for Option<String> {
-    fn cond_string(&self) -> String {
-        self.clone().unwrap_or_default()
-    }
-}
-
 /// `Option<&Vec<XCondition>>` (any k8s-openapi condition type with these four fields) to `Vec<Cond>`.
+/// `type` and `status` are `String` on some types and `Option<String>` on the apps ones;
+/// `Option::<String>::from` takes both.
 macro_rules! conds {
     ($v:expr) => {
         $v.into_iter()
             .flatten()
             .map(|c| Cond {
-                type_: c.type_.cond_string(),
-                status: c.status.cond_string(),
+                type_: Option::<String>::from(c.type_.clone()).unwrap_or_default(),
+                status: Option::<String>::from(c.status.clone()).unwrap_or_default(),
                 reason: c.reason.clone().unwrap_or_default(),
                 message: c.message.clone().unwrap_or_default(),
             })

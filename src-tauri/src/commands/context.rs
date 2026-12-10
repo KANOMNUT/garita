@@ -116,8 +116,10 @@ fn uri_with_scheme(uri: http::Uri, scheme: &str) -> Option<http::Uri> {
 }
 
 /// What `client_for_context` puts in `Config.proxy_url` (kubeconfig only, never env). kube 5.3
-/// honours `http`, `https` and `socks5`; anything else would be silently bypassed, so it fails
-/// closed. An `http` or `https` userinfo is kept (kube sends it as Basic on the CONNECT, inside TLS
+/// honours `http`, `https` and `socks5`; any other scheme fails the client build with
+/// `ProxyProtocolUnsupported`, whose text prints the whole URL (kube 0.95 bypassed such a proxy
+/// silently). Garita refuses first, so the message is clear and carries no URL. An `http` or
+/// `https` userinfo is kept (kube sends it as Basic on the CONNECT, inside TLS
 /// for `https`). SOCKS5 userinfo is refused: kube 5.3 builds `SocksV5::new` without credentials
 /// and would drop it, so lifting the refusal would connect unauthenticated (docs/impl/k8s-1.36-1.38-support.md
 /// B7b). `insecure_skip_tls_verify` is the cluster's flag: kube 5.3 opens the TLS connection to an

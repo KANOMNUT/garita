@@ -8,6 +8,8 @@ Contract: `docs/impl/v1.2.1-tasks.md`. Backend: `commands/drain.rs`.
 
 **Eviction only. Nothing in `src-tauri/src` deletes a pod as a fallback for a refused eviction** (that bypasses the PDB). The old `drain_node` did; it was removed. `grep -rn drain_node src-tauri/src` returns nothing.
 
+**Kube's retry layer stays off.** `client_for_context` sets `config.default_retry = false` (`utils.rs`). kube 5.x retries 429, 503 and 504 up to 15 times and honours `Retry-After`; a PDB-refused eviction answers 429, so a retry would hold `evict_pod` for minutes and hide the `blocked` outcome. 0.95 never retried. Keep it off for every client the drain uses.
+
 ### Frontend-driven sequential loop
 
 No Channel, no long backend task. The frontend runs `cordon_node` → `preview_node_drain` (fresh, after cordon) → `evict_pod` per pod, one at a time. Each call returns that pod's outcome. No cancellation registry, no orphaned task on unmount; Stop/Retry are frontend state. `useNodeDrain` is called from `NodeOverview`, not the dialog, so closing the dialog keeps rows.

@@ -4,7 +4,7 @@
 
 | Tool | Version | Install |
 |------|---------|---------|
-| Rust toolchain | stable >= 1.90 (`rust-version` in `Cargo.toml`) | `rustup install stable` |
+| Rust toolchain | stable >= 1.95 (`rust-version` in `Cargo.toml`) | `rustup install stable` |
 | tauri-cli | ^2.0 | `cargo install tauri-cli --version "^2.0"` |
 | Node.js | >= 22.6 | via nvm or official installer |
 | npm | bundled with Node | — |
