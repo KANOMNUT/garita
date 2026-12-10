@@ -141,7 +141,22 @@ fn resolve_command(cmd: &str) -> String {
 /// Return a kube Client for the given context.
 /// Clients are cached — the same instance is reused across all commands for the
 /// same context. kube-rs handles auth-token refresh internally.
+///
+/// The one chokepoint for connect errors: the text goes through `app_log::scrub` before it
+/// returns, so no command's "Failed to connect: …" can carry a proxy credential. kube's own
+/// `ProxyProtocolUnsupported` / `ProxyProtocolDisabled` print the proxy URI with `{:?}`, userinfo
+/// included.
 pub async fn client_for_context(context: &str) -> anyhow::Result<Client> {
+    client_for_context_inner(context).await.map_err(scrubbed)
+}
+
+/// `e` with its message passed through `app_log::scrub` (the error chain is flattened to the
+/// top-level text, which is what every caller displays).
+fn scrubbed(e: anyhow::Error) -> anyhow::Error {
+    anyhow::Error::msg(crate::app_log::scrub(&e.to_string()))
+}
+
+async fn client_for_context_inner(context: &str) -> anyhow::Result<Client> {
     // Fast path: return cached client
     if let Ok(map) = client_cache().lock() {
         if let Some(client) = map.get(context) {
@@ -173,6 +188,7 @@ pub async fn client_for_context(context: &str) -> anyhow::Result<Client> {
     };
     let proxy = super::context::effective_proxy(
         super::context::proxy_url_for_context(&kubeconfig, context).as_deref(),
+        super::context::insecure_for_context(&kubeconfig, context),
     ).map_err(anyhow::Error::msg)?;
     let mut config = Config::from_custom_kubeconfig(kubeconfig, &options).await?;
     config.proxy_url = proxy; // T51-7: kubeconfig proxy-url only, never the environment
@@ -402,7 +418,7 @@ pub(crate) use namespaced_or_all;
 
 #[cfg(test)]
 mod tests {
-    use super::{age_from_timestamp, friendly_auth_error, kind_to_plural, parse_mem_bytes, parse_mem_mib, to_chrono};
+    use super::{age_from_timestamp, friendly_auth_error, kind_to_plural, parse_mem_bytes, parse_mem_mib, scrubbed, to_chrono};
 
     /// Regression test for the `endpointss` bug (docs/plan-kubeconfig-and-parity.md §3.1): the
     /// bare `+s` fallback used to turn "Endpoints" (already plural) into "endpointss".
@@ -429,6 +445,19 @@ mod tests {
         }
     }
 
+
+    /// kube's `ProxyProtocolUnsupported` prints the proxy URI with `{:?}`, userinfo included; the
+    /// chokepoint in `client_for_context` must leave no password in the text. Built at runtime.
+    #[test]
+    fn connect_errors_are_scrubbed_of_proxy_credentials() {
+        let uri: http::Uri = ["wss", "://", "zed", ":", "hunter2", "@", "px9:3128"].concat().parse().expect("uri");
+        let e = scrubbed(anyhow::anyhow!("proxy protocol unsupported: {:?}", uri));
+        let text = e.to_string();
+        assert!(!text.contains("hunter2"), "{text}");
+        assert!(text.starts_with("proxy protocol unsupported"), "{text}");
+        // Text without a credential is unchanged.
+        assert_eq!(scrubbed(anyhow::anyhow!("Failed to connect: refused")).to_string(), "Failed to connect: refused");
+    }
     #[test]
     fn classifies_known_provider_hints() {
         assert!(friendly_auth_error("exec: \"gke-gcloud-auth-plugin\": executable file not found")

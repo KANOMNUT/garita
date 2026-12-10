@@ -54,6 +54,19 @@ pub fn proxy_for_cluster(clusters: &[kube::config::NamedCluster], cluster: &str)
         .filter(|p| !p.is_empty())
 }
 
+/// The `insecure-skip-tls-verify` flag of the cluster that `context` references in `kc`
+/// (false when unset or when the context or cluster is missing).
+pub fn insecure_for_context(kc: &Kubeconfig, context: &str) -> bool {
+    kc.contexts
+        .iter()
+        .find(|c| c.name == context)
+        .and_then(|c| c.context.as_ref())
+        .and_then(|ctx| kc.clusters.iter().find(|c| c.name == ctx.cluster))
+        .and_then(|c| c.cluster.as_ref())
+        .and_then(|c| c.insecure_skip_tls_verify)
+        .unwrap_or(false)
+}
+
 /// Raw `proxy-url` of the cluster that `context` references in `kc`.
 pub fn proxy_url_for_context(kc: &Kubeconfig, context: &str) -> Option<String> {
     let ctx = kc.contexts.iter().find(|c| c.name == context)?.context.as_ref()?;
@@ -102,13 +115,19 @@ fn uri_with_scheme(uri: http::Uri, scheme: &str) -> Option<http::Uri> {
     http::Uri::from_parts(parts).ok()
 }
 
-/// What `client_for_context` puts in `Config.proxy_url` (kubeconfig only, never env). kube 0.95
-/// honours exactly `http` and `socks5` (no SOCKS credentials); anything else would be silently
-/// bypassed, so it fails closed. Messages never carry the host or userinfo.
-pub fn effective_proxy(raw: Option<&str>) -> Result<Option<http::Uri>, String> {
+/// What `client_for_context` puts in `Config.proxy_url` (kubeconfig only, never env). kube 5.3
+/// honours `http`, `https` and `socks5`; anything else would be silently bypassed, so it fails
+/// closed. An `http` or `https` userinfo is kept (kube sends it as Basic on the CONNECT, inside TLS
+/// for `https`). SOCKS5 userinfo is refused: kube 5.3 builds `SocksV5::new` without credentials
+/// and would drop it, so lifting the refusal would connect unauthenticated (docs/impl/k8s-1.36-1.38-support.md
+/// B7b). `insecure_skip_tls_verify` is the cluster's flag: kube 5.3 opens the TLS connection to an
+/// https proxy with the cluster's TLS settings, so on such a cluster the proxy's certificate would
+/// not be checked either, and an https proxy is refused there. Messages never carry the host or
+/// userinfo.
+pub fn effective_proxy(raw: Option<&str>, insecure_skip_tls_verify: bool) -> Result<Option<http::Uri>, String> {
     let Some(raw) = raw else { return Ok(None) };
     let invalid = || {
-        "The proxy-url in your kubeconfig isn't a valid URL. Use http://host:port or socks5://host:port."
+        "The proxy-url in your kubeconfig isn't a valid URL. Use http://host:port, https://host:port or socks5://host:port."
             .to_string()
     };
     if userinfo_has_delimiter(raw) {
@@ -122,6 +141,12 @@ pub fn effective_proxy(raw: Option<&str>) -> Result<Option<http::Uri>, String> {
     // Normalised to lowercase: kube matches the scheme exactly and bypasses on a mismatch.
     let target = match scheme.as_str() {
         "http" => "http",
+        "https" => {
+            if insecure_skip_tls_verify {
+                return Err("An https proxy can't be used with insecure-skip-tls-verify on this cluster.".to_string());
+            }
+            "https"
+        }
         "socks5" | "socks5h" => {
             if uri.authority().is_some_and(|a| a.as_str().contains('@')) {
                 return Err("SOCKS5 proxies with a user name and password aren't supported yet. Remove them from the proxy-url, or use an http proxy.".to_string());
@@ -130,7 +155,7 @@ pub fn effective_proxy(raw: Option<&str>) -> Result<Option<http::Uri>, String> {
         }
         other => {
             return Err(format!(
-                "This proxy type isn't supported: {}. Supported types: http, socks5.",
+                "This proxy type isn't supported: {}. Supported types: http, https, socks5.",
                 other
             ))
         }
@@ -302,21 +327,29 @@ mod tests {
 
     #[test]
     fn effective_proxy_arms() {
-        assert_eq!(effective_proxy(None), Ok(None));
-        let http = effective_proxy(Some("http://proxy:3128")).unwrap().unwrap();
+        assert_eq!(effective_proxy(None, false), Ok(None));
+        let http = effective_proxy(Some("http://proxy:3128"), false).unwrap().unwrap();
         assert_eq!(http.to_string(), "http://proxy:3128/");
         // http userinfo is kept (hyper-http-proxy sends it as Basic).
         let with = userinfo("http", "proxy:3128");
-        let u = effective_proxy(Some(&with)).unwrap().unwrap();
+        let u = effective_proxy(Some(&with), false).unwrap().unwrap();
         assert!(u.authority().unwrap().as_str().contains('@'));
-        let s5 = effective_proxy(Some("socks5://s:1080")).unwrap().unwrap();
+        let s5 = effective_proxy(Some("socks5://s:1080"), false).unwrap().unwrap();
         assert_eq!(s5.scheme_str(), Some("socks5"));
-        let s5h = effective_proxy(Some("socks5h://s:1080")).unwrap().unwrap();
+        let s5h = effective_proxy(Some("socks5h://s:1080"), false).unwrap().unwrap();
         assert_eq!(s5h.scheme_str(), Some("socks5"));
         assert_eq!(s5h.authority().unwrap().as_str(), "s:1080");
         // Scheme case is normalised: kube matches it exactly and would bypass otherwise.
-        assert_eq!(effective_proxy(Some("SOCKS5://s:1080")).unwrap().unwrap().scheme_str(), Some("socks5"));
-        assert_eq!(effective_proxy(Some("HTTP://p:1")).unwrap().unwrap().scheme_str(), Some("http"));
+        assert_eq!(effective_proxy(Some("SOCKS5://s:1080"), false).unwrap().unwrap().scheme_str(), Some("socks5"));
+        assert_eq!(effective_proxy(Some("HTTP://p:1"), false).unwrap().unwrap().scheme_str(), Some("http"));
+        // https is accepted and normalised like the others; its userinfo is kept (Basic inside TLS).
+        let https = effective_proxy(Some("HTTPS://proxy.example.test:8443"), false).unwrap().unwrap();
+        assert_eq!(https.scheme_str(), Some("https"));
+        assert_eq!(https.authority().unwrap().as_str(), "proxy.example.test:8443");
+        let with = userinfo("https", "proxy:8443");
+        let u = effective_proxy(Some(&with), false).unwrap().unwrap();
+        assert_eq!(u.scheme_str(), Some("https"));
+        assert!(u.authority().unwrap().as_str().contains('@'));
     }
 
     #[test]
@@ -331,7 +364,7 @@ mod tests {
         ];
         for raw in &cases {
             assert_eq!(display_proxy(raw), None, "{raw}");
-            let e = effective_proxy(Some(raw)).unwrap_err();
+            let e = effective_proxy(Some(raw), false).unwrap_err();
             assert!(e.contains("isn't a valid URL"), "{e}");
             for bad in ["zed", "1234", "pa/ss", "us@", "px9"] {
                 assert!(!e.contains(bad), "{e}");
@@ -343,22 +376,22 @@ mod tests {
     fn invalid_port_is_rejected() {
         for raw in ["http://proxy:99999", "http://proxy:abc", "socks5://proxy:70000"] {
             assert_eq!(display_proxy(raw), None, "{raw}");
-            assert!(effective_proxy(Some(raw)).unwrap_err().contains("isn't a valid URL"), "{raw}");
+            assert!(effective_proxy(Some(raw), false).unwrap_err().contains("isn't a valid URL"), "{raw}");
         }
-        assert!(effective_proxy(Some("http://[::1]:3128")).is_ok());
-        assert!(effective_proxy(Some("http://[::1]")).is_ok());
+        assert!(effective_proxy(Some("http://[::1]:3128"), false).is_ok());
+        assert!(effective_proxy(Some("http://[::1]"), false).is_ok());
     }
 
     #[test]
     fn effective_proxy_errors_leak_nothing() {
         let creds = userinfo("socks5", "secret-host:1080");
         let creds_h = userinfo("socks5h", "secret-host:1080");
-        let https = userinfo("https", "secret-host:3128");
+        let ws = userinfo("wss", "secret-host:3128");
         let ftp = userinfo("ftp", "secret-host:21");
         let cases = [
             (creds.as_str(), "SOCKS5 proxies with a user name and password"),
             (creds_h.as_str(), "SOCKS5 proxies with a user name and password"),
-            (https.as_str(), "This proxy type isn't supported: https. Supported types: http, socks5."),
+            (ws.as_str(), "This proxy type isn't supported: wss. Supported types: http, https, socks5."),
             (ftp.as_str(), "This proxy type isn't supported: ftp."),
             ("secret-host:3128", "isn't a valid URL"),
             ("secret-host", "isn't a valid URL"),
@@ -368,12 +401,55 @@ mod tests {
             ("://secret-host", "isn't a valid URL"),
         ];
         for (raw, want) in cases {
-            let e = effective_proxy(Some(raw)).unwrap_err();
+            let e = effective_proxy(Some(raw), false).unwrap_err();
             assert!(e.contains(want), "{raw} -> {e}");
             assert!(!e.contains('@') && !e.contains("secret-host") && !e.contains("pw"), "{e}");
         }
     }
 
+
+    /// kube 5.3 opens the TLS connection to an https proxy with the cluster's TLS settings, so on an
+    /// `insecure-skip-tls-verify` cluster the proxy's certificate would go unchecked: refused. The
+    /// other proxy types and a secure cluster are not affected.
+    #[test]
+    fn https_proxy_is_refused_on_an_insecure_cluster() {
+        let with = userinfo("https", "secret-host:8443");
+        for raw in ["https://secret-host:8443", "HTTPS://secret-host", with.as_str()] {
+            let e = effective_proxy(Some(raw), true).unwrap_err();
+            assert_eq!(e, "An https proxy can't be used with insecure-skip-tls-verify on this cluster.");
+            assert!(!e.contains("secret-host") && !e.contains('@') && !e.contains("pw"), "{e}");
+            assert!(effective_proxy(Some(raw), false).is_ok(), "{raw}");
+        }
+        for raw in ["http://p:3128", "socks5://s:1080"] {
+            assert!(effective_proxy(Some(raw), true).is_ok(), "{raw}");
+        }
+        // An invalid https URL is still reported as invalid, not as the insecure refusal.
+        assert!(effective_proxy(Some("https://:8443"), true).unwrap_err().contains("isn't a valid URL"));
+    }
+
+    #[test]
+    fn insecure_for_context_reads_the_contexts_cluster() {
+        use kube::config::{Context, NamedContext};
+        let flagged = |name: &str, insecure: Option<bool>| NamedCluster {
+            name: name.to_string(),
+            cluster: Some(Cluster { insecure_skip_tls_verify: insecure, ..Default::default() }),
+            ..Default::default()
+        };
+        let ctx = |name: &str, cluster: &str| NamedContext {
+            name: name.into(),
+            context: Some(Context { cluster: cluster.into(), ..Default::default() }),
+            ..Default::default()
+        };
+        let kc = Kubeconfig {
+            clusters: vec![flagged("a", Some(true)), flagged("b", Some(false)), flagged("c", None)],
+            contexts: vec![ctx("ca", "a"), ctx("cb", "b"), ctx("cc", "c"), ctx("cx", "missing")],
+            ..Default::default()
+        };
+        assert!(insecure_for_context(&kc, "ca"));
+        for name in ["cb", "cc", "cx", "nope"] {
+            assert!(!insecure_for_context(&kc, name), "{name}");
+        }
+    }
     #[test]
     fn first_cluster_entry_wins() {
         let clusters = vec![named("dup", Some("https://first")), named("dup", Some("https://second"))];

@@ -495,6 +495,19 @@ pub fn log_dir() -> Option<PathBuf> {
     LOGGER.get().map(|l| l.dir.clone())
 }
 
+/// Test-only: point the logger (and so the journal, which lives beside it) at `dir`, at debug
+/// level, so a live test can read what the app would have written. The first call wins.
+#[cfg(test)]
+pub(crate) fn init_for_test(dir: &Path) {
+    let _ = LOGGER.set(Logger {
+        dir: dir.to_path_buf(),
+        file: dir.join(LOG_FILE_NAME),
+        config_file: dir.join(CONFIG_FILE_NAME),
+        level: AtomicU8::new(Level::Debug as u8),
+        io: Mutex::new(()),
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
