@@ -166,7 +166,7 @@ export interface Pod {
   service_account?: string | null;
   /** status.conditions in API order (shape shared with get_workload_conditions). Optional so fixtures compile. */
   conditions?: ResourceCondition[];
-  /** spec.resources; null unless it sets at least one of cpu/memory request/limit (v2.4.2). Optional so fixtures compile. */
+  /** spec.resources; null unless it sets at least one of cpu/memory request/limit (v2.4.2). Optional because the Rust side sends the key only from v2.4.2 on (B8b). */
   pod_resources?: PodResources | null;
 }
 

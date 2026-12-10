@@ -304,10 +304,17 @@ function MetricsTab({ pod, podMetrics, isLoading, error, context }: {
         <div className="text-[11px] text-warn px-2 py-1.5 rounded-sm bg-warn/10 ring-1 ring-warn/20">
           Metrics server isn&apos;t available. Showing resource requests.
         </div>
-        {[
-          { label: "CPU (millicores)", unit: "m",  color: "bg-metric-cpu", value: pod.cpu_m ?? 0,  limit: pod.cpu_lim },
-          { label: "Memory (MiB)",     unit: "Mi", color: "bg-metric-mem", value: pod.mem_mi ?? 0, limit: pod.mem_lim },
-        ].map((m) => {
+        {(pod.pod_resources
+          // pod.cpu_m / cpu_lim / mem_mi / mem_lim are the first container's values: with pod-level resources show those instead.
+          ? [
+            { label: "CPU (millicores)", unit: "m",  color: "bg-metric-cpu", value: pod.pod_resources.cpu_request_m ?? 0,  limit: pod.pod_resources.cpu_limit_m ?? undefined },
+            { label: "Memory (MiB)",     unit: "Mi", color: "bg-metric-mem", value: pod.pod_resources.mem_request_mi ?? 0, limit: pod.pod_resources.mem_limit_mi ?? undefined },
+          ]
+          : [
+            { label: "CPU (millicores)", unit: "m",  color: "bg-metric-cpu", value: pod.cpu_m ?? 0,  limit: pod.cpu_lim },
+            { label: "Memory (MiB)",     unit: "Mi", color: "bg-metric-mem", value: pod.mem_mi ?? 0, limit: pod.mem_lim },
+          ]
+        ).map((m) => {
           // The value is the request, so it is drawn against the limit only. No limit means the number alone, never an invented one.
           const den = barDenominator(m.limit, m.value, "request");
           return (
