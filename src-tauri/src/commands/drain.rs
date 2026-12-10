@@ -239,7 +239,7 @@ pub async fn preview_node_drain(context: String, node: String) -> Result<DrainPr
                             disruptions_allowed: pdb
                                 .status
                                 .as_ref()
-                                .map(|s| s.disruptions_allowed)
+                                .and_then(|s| s.disruptions_allowed)
                                 .unwrap_or(0),
                         })
                         .collect()

@@ -9,7 +9,7 @@ use kube::{
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::utils::{age_from_timestamp, client_for_context};
+use super::utils::{age_from_timestamp, client_for_context, to_chrono};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct RevisionInfo {
@@ -183,7 +183,7 @@ fn strip_pod_template_hash(template: &mut serde_json::Value) {
 /// A ReplicaSet's pod template as JSON with `pod-template-hash` stripped, or `Null` when it has
 /// none (or cannot be serialised). The same value a rollback would patch back.
 fn revision_template(rs: &K8sRS) -> serde_json::Value {
-    let Some(template) = rs.spec.as_ref().and_then(|s| s.template.as_ref()) else {
+    let Some(template) = rs.spec.template.as_ref() else {
         return serde_json::Value::Null;
     };
     match serde_json::to_value(template) {
@@ -226,14 +226,14 @@ fn revision_info(rs: &K8sRS) -> Option<RevisionInfo> {
     let revision = rs_revision(rs)?;
     let image = rs
         .spec
+        .template
         .as_ref()
-        .and_then(|s| s.template.as_ref())
         .and_then(|t| t.spec.as_ref())
         .and_then(|s| s.containers.first())
         .and_then(|c| c.image.clone())
         .unwrap_or_default();
     let ts = rs.metadata.creation_timestamp.as_ref().map(|t| &t.0);
-    let created_at = ts.map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true)).unwrap_or_default();
+    let created_at = ts.map(|t| to_chrono(t).to_rfc3339_opts(SecondsFormat::Secs, true)).unwrap_or_default();
     Some(RevisionInfo { revision, image, age: age_from_timestamp(ts), created_at, template: revision_template(rs) })
 }
 
@@ -261,8 +261,8 @@ pub async fn rollback_deployment(
 
         let template = target
             .spec
-            .as_ref()
-            .and_then(|s| s.template.clone())
+            .template
+            .clone()
             .ok_or_else(|| format!("Failed to roll back: revision {} has no pod template", revision))?;
 
         let mut template_json = serde_json::to_value(&template)
@@ -332,7 +332,7 @@ mod tests {
         use k8s_openapi::api::core::v1::{Container, PodSpec, PodTemplateSpec};
         use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
         K8sRS {
-            spec: Some(ReplicaSetSpec {
+            spec: ReplicaSetSpec {
                 template: Some(PodTemplateSpec {
                     metadata: Some(ObjectMeta {
                         labels: Some(labels.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()),
@@ -344,7 +344,7 @@ mod tests {
                     }),
                 }),
                 ..Default::default()
-            }),
+            },
             ..Default::default()
         }
     }
@@ -356,7 +356,7 @@ mod tests {
         assert_eq!(t["metadata"]["labels"], json!({"app": "web"}));
         assert_eq!(t["spec"]["containers"][0]["image"], "nginx:1");
         // Identical to what rollback patches back.
-        let mut rollback = serde_json::to_value(rs.spec.as_ref().and_then(|s| s.template.clone()).expect("tpl")).expect("json");
+        let mut rollback = serde_json::to_value(rs.spec.template.clone().expect("tpl")).expect("json");
         strip_pod_template_hash(&mut rollback);
         assert_eq!(t, rollback);
     }

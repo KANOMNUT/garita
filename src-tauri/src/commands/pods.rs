@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use tauri::ipc::Channel;
 
 use super::extras::ResourceCondition;
-use super::utils::{age_from_timestamp, client_for_context, namespaced_or_all, parse_cpu_millis, parse_mem_mib};
+use super::utils::{age_from_timestamp, client_for_context, namespaced_or_all, parse_cpu_millis, parse_mem_mib, to_chrono};
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ContainerEnvVarSource {
@@ -183,7 +183,7 @@ fn pod_conditions(pod: &K8sPod) -> Vec<ResourceCondition> {
                     last_transition: c
                         .last_transition_time
                         .as_ref()
-                        .map(|t| t.0.to_rfc3339())
+                        .map(|t| to_chrono(&t.0).to_rfc3339())
                         .unwrap_or_default(),
                 })
                 .collect()
@@ -218,7 +218,7 @@ fn build_ephemeral_containers(pod: &K8sPod) -> Vec<EphemeralContainerInfo> {
             if let Some(st) = state {
                 if let Some(r) = &st.running {
                     info.state = "running".to_string();
-                    info.started_at = r.started_at.as_ref().map(|t| t.0.to_rfc3339());
+                    info.started_at = r.started_at.as_ref().map(|t| to_chrono(&t.0).to_rfc3339());
                 } else if let Some(w) = &st.waiting {
                     info.state = "waiting".to_string();
                     info.reason = w.reason.clone();
@@ -500,7 +500,7 @@ fn map_container_status(cs: &K8sContainerStatus, name_prefix: &str) -> Container
     // Current state
     let (current_state, current_started_at, current_reason) = if let Some(st) = &cs.state {
         if let Some(r) = &st.running {
-            let started = r.started_at.as_ref().map(|t| t.0.to_rfc3339());
+            let started = r.started_at.as_ref().map(|t| to_chrono(&t.0).to_rfc3339());
             ("running".to_string(), started, None)
         } else if let Some(w) = &st.waiting {
             ("waiting".to_string(), None, w.reason.clone())
@@ -521,8 +521,8 @@ fn map_container_status(cs: &K8sContainerStatus, name_prefix: &str) -> Container
                 lt.reason.clone(),
                 Some(lt.exit_code),
                 lt.signal,
-                lt.started_at.as_ref().map(|t| t.0.to_rfc3339()),
-                lt.finished_at.as_ref().map(|t| t.0.to_rfc3339()),
+                lt.started_at.as_ref().map(|t| to_chrono(&t.0).to_rfc3339()),
+                lt.finished_at.as_ref().map(|t| to_chrono(&t.0).to_rfc3339()),
             )
         } else {
             (None, None, None, None, None, None)
@@ -2367,12 +2367,12 @@ mod tests {
     }
 
     fn api_error(code: u16, message: &str) -> kube::Error {
-        kube::Error::Api(kube::core::ErrorResponse {
-            status: "Failure".into(),
+        kube::Error::Api(Box::new(kube::core::Status {
             message: message.into(),
             reason: "Test".into(),
             code,
-        })
+            ..Default::default()
+        }))
     }
 
     #[test]

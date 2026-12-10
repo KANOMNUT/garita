@@ -147,7 +147,7 @@ pub async fn list_contexts() -> Result<Vec<KubeContext>, String> {
 
     // "kubectl default" is computed from the real default kubeconfig only — never from the
     // app-local union, since kubectl itself never sees registered entries.
-    let default_current = Kubeconfig::read().ok().and_then(|kc| kc.current_context);
+    let default_current = super::kubeconfig::read_default_kubeconfig().ok().and_then(|kc| kc.current_context);
 
     // Per-context provenance: which enabled file's CONTEXT entry won, and which other enabled
     // files also define that name (shadowed). Built by reading each enabled file individually —
@@ -174,8 +174,8 @@ pub async fn list_contexts() -> Result<Vec<KubeContext>, String> {
                 name: named_ctx.name.clone(),
                 server,
                 proxy,
-                cluster: ctx.cluster, // String in kube 0.95
-                user: ctx.user,       // String in kube 0.95
+                cluster: ctx.cluster,
+                user: ctx.user.unwrap_or_default(), // Option since kube 5.0; the IPC field stays a String
                 is_kubeconfig_default: default_current.as_deref() == Some(named_ctx.name.as_str()),
                 source,
                 shadowed_sources: sources,
@@ -191,7 +191,7 @@ pub async fn list_contexts() -> Result<Vec<KubeContext>, String> {
 /// app-registered union — matching `is_kubeconfig_default` above.
 #[tauri::command]
 pub async fn get_current_context() -> Result<String, String> {
-    let config = Kubeconfig::read().map_err(|e| format!("Failed to read kubeconfig: {}", e))?;
+    let config = super::kubeconfig::read_default_kubeconfig().map_err(|e| format!("Failed to read kubeconfig: {}", e))?;
     Ok(config.current_context.unwrap_or_else(|| "default".to_string()))
 }
 
@@ -207,6 +207,7 @@ mod tests {
                 server: server.map(|s| s.to_string()),
                 ..Default::default()
             }),
+            ..Default::default()
         }
     }
 
@@ -224,7 +225,7 @@ mod tests {
     fn unknown_cluster_or_missing_server_is_empty() {
         let clusters = vec![
             named("no-server", None),
-            NamedCluster { name: "bare".to_string(), cluster: None },
+            NamedCluster { name: "bare".to_string(), cluster: None, ..Default::default() },
         ];
         assert_eq!(server_for_cluster(&clusters, "missing"), "");
         assert_eq!(server_for_cluster(&clusters, "no-server"), "");
@@ -236,6 +237,7 @@ mod tests {
         NamedCluster {
             name: name.to_string(),
             cluster: Some(Cluster { proxy_url: proxy.map(|s| s.to_string()), ..Default::default() }),
+            ..Default::default()
         }
     }
 
@@ -268,6 +270,7 @@ mod tests {
             contexts: vec![NamedContext {
                 name: "ctx".into(),
                 context: Some(Context { cluster: "c1".into(), ..Default::default() }),
+                ..Default::default()
             }],
             ..Default::default()
         };

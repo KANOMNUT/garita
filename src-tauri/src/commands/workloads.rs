@@ -3,7 +3,7 @@ use k8s_openapi::api::batch::v1::{CronJob as K8sCron, Job as K8sJob};
 use kube::{api::ListParams, Api};
 use serde::{Deserialize, Serialize};
 
-use super::utils::{age_from_timestamp, client_for_context, namespaced_or_all, parse_cpu_millis, parse_mem_mib};
+use super::utils::{age_from_timestamp, client_for_context, namespaced_or_all, parse_cpu_millis, parse_mem_mib, to_chrono};
 
 // ─── Pod template helpers ─────────────────────────────────────────────────────
 
@@ -85,15 +85,14 @@ pub async fn list_replicasets(context: String, namespace: String) -> Result<Vec<
     let list = api.list(&ListParams::default()).await
         .map_err(|e| format!("Failed to list replicasets: {}", e))?;
     Ok(list.items.into_iter().map(|rs| {
-        let desired = rs.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
+        let desired = rs.spec.replicas.unwrap_or(1);
         let current = rs.status.as_ref().map(|s| s.replicas).unwrap_or(0);
         let ready = rs.status.as_ref().and_then(|s| s.ready_replicas).unwrap_or(0);
         let owner = rs.metadata.owner_references.as_ref()
             .and_then(|refs| refs.first())
             .map(|o| format!("{}/{}", o.kind, o.name))
             .unwrap_or_default();
-        let images = rs.spec.as_ref()
-            .and_then(|s| s.template.as_ref())
+        let images = rs.spec.template.as_ref()
             .and_then(|t| t.spec.as_ref())
             .map(|spec| spec.containers.iter().filter_map(|c| c.image.clone()).collect::<Vec<_>>().join(", "))
             .unwrap_or_default();
@@ -131,10 +130,9 @@ pub async fn list_statefulsets(context: String, namespace: String) -> Result<Vec
     let list = api.list(&ListParams::default()).await
         .map_err(|e| format!("Failed to list statefulsets: {}", e))?;
     Ok(list.items.into_iter().map(|s| {
-        let desired = s.spec.as_ref().and_then(|sp| sp.replicas).unwrap_or(1);
+        let desired = s.spec.replicas.unwrap_or(1);
         let ready = s.status.as_ref().and_then(|st| st.ready_replicas).unwrap_or(0);
-        let image = s.spec.as_ref()
-            .and_then(|sp| sp.template.spec.as_ref())
+        let image = s.spec.template.spec.as_ref()
             .and_then(|spec| spec.containers.first())
             .and_then(|c| c.image.as_deref())
             .unwrap_or("—")
@@ -146,7 +144,7 @@ pub async fn list_statefulsets(context: String, namespace: String) -> Result<Vec
             replicas: desired,
             age: age_from_timestamp(s.metadata.creation_timestamp.as_ref().map(|t| &t.0)),
             image,
-            pod_template: build_pod_template(s.spec.as_ref().map(|sp| &sp.template)),
+            pod_template: build_pod_template(Some(&s.spec.template)),
         }
     }).collect())
 }
@@ -176,8 +174,7 @@ pub async fn list_daemonsets(context: String, namespace: String) -> Result<Vec<D
         .map_err(|e| format!("Failed to list daemonsets: {}", e))?;
     Ok(list.items.into_iter().map(|d| {
         let st = d.status.as_ref();
-        let image = d.spec.as_ref()
-            .and_then(|sp| sp.template.spec.as_ref())
+        let image = d.spec.template.spec.as_ref()
             .and_then(|spec| spec.containers.first())
             .and_then(|c| c.image.as_deref())
             .unwrap_or("—")
@@ -192,7 +189,7 @@ pub async fn list_daemonsets(context: String, namespace: String) -> Result<Vec<D
             available:   st.and_then(|s| s.number_available).unwrap_or(0),
             age: age_from_timestamp(d.metadata.creation_timestamp.as_ref().map(|t| &t.0)),
             image,
-            pod_template: build_pod_template(d.spec.as_ref().map(|sp| &sp.template)),
+            pod_template: build_pod_template(Some(&d.spec.template)),
         }
     }).collect())
 }
@@ -226,8 +223,8 @@ pub async fn list_jobs(context: String, namespace: String) -> Result<Vec<Job>, S
                      else if failed > 0 { "Failed".to_string() }
                      else { "Running".to_string() };
 
-        let start = j.status.as_ref().and_then(|s| s.start_time.as_ref()).map(|t| t.0);
-        let end = j.status.as_ref().and_then(|s| s.completion_time.as_ref()).map(|t| t.0);
+        let start = j.status.as_ref().and_then(|s| s.start_time.as_ref()).map(|t| to_chrono(&t.0));
+        let end = j.status.as_ref().and_then(|s| s.completion_time.as_ref()).map(|t| to_chrono(&t.0));
         let duration = match (start, end) {
             (Some(s), Some(e)) => {
                 let d = (e - s).num_seconds().max(0) as u64;
@@ -236,8 +233,7 @@ pub async fn list_jobs(context: String, namespace: String) -> Result<Vec<Job>, S
             _ => "—".to_string(),
         };
 
-        let image = j.spec.as_ref()
-            .and_then(|sp| sp.template.spec.as_ref())
+        let image = j.spec.as_ref().and_then(|sp| sp.template.spec.as_ref())
             .and_then(|spec| spec.containers.first())
             .and_then(|c| c.image.as_deref())
             .unwrap_or("—")
@@ -285,14 +281,12 @@ pub async fn list_cronjobs(context: String, namespace: String) -> Result<Vec<Cro
         CronJob {
             name: c.metadata.name.unwrap_or_default(),
             namespace: c.metadata.namespace.unwrap_or_default(),
-            schedule: c.spec.as_ref().map(|s| s.schedule.clone()).unwrap_or_default(),
-            suspend: c.spec.as_ref().and_then(|s| s.suspend).unwrap_or(false),
+            schedule: c.spec.schedule.clone(),
+            suspend: c.spec.suspend.unwrap_or(false),
             active: c.status.as_ref().map(|s| s.active.as_ref().map(|a| a.len()).unwrap_or(0) as i32).unwrap_or(0),
             last_schedule: last,
             age: age_from_timestamp(c.metadata.creation_timestamp.as_ref().map(|t| &t.0)),
-            pod_template: c.spec.as_ref().and_then(|sp| {
-                sp.job_template.spec.as_ref().map(|js| build_pod_template(Some(&js.template)))
-            }).flatten(),
+            pod_template: c.spec.job_template.spec.as_ref().and_then(|js| build_pod_template(Some(&js.template))),
         }
     }).collect())
 }

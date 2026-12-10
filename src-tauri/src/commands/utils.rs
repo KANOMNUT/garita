@@ -5,6 +5,9 @@ use kube::config::KubeConfigOptions;
 
 // ─── Caches ──────────────────────────────────────────────────────────────────
 
+/// Per-read timeout for every client (kube 0.95 applied 295 s globally).
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(295);
+
 // Resolved exec-plugin paths — zsh only spawned once per unique binary name.
 static CMD_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 
@@ -172,7 +175,16 @@ pub async fn client_for_context(context: &str) -> anyhow::Result<Client> {
         super::context::proxy_url_for_context(&kubeconfig, context).as_deref(),
     ).map_err(anyhow::Error::msg)?;
     let mut config = Config::from_custom_kubeconfig(kubeconfig, &options).await?;
-    config.proxy_url = proxy; // T51-7: never kube 0.95's env fallback
+    config.proxy_url = proxy; // T51-7: kubeconfig proxy-url only, never the environment
+    // kube 4.0 removed the default read timeout (0.95: 295 s). Set it back so a dead API server
+    // still fails a call instead of hanging it. `reset_reader_on_write` stays off, as on 0.95: on,
+    // kube's 60 s WebSocket pings would reset the timer and an exec or attach session could never
+    // time out.
+    config.read_timeout = Some(READ_TIMEOUT);
+    // kube 5.x retries 429, 503 and 504 up to 15 times by default, honouring `Retry-After`. A drain
+    // eviction that a PodDisruptionBudget refuses answers 429, so a retry would hold the call for
+    // minutes and hide the refusal the drain reports. 0.95 never retried; keep it that way.
+    config.default_retry = false;
     let client = Client::try_from(config)?;
 
     // Cache the new client
@@ -265,12 +277,28 @@ pub(crate) fn friendly_auth_error(msg: &str) -> Option<String> {
 
 // ─── Age helpers ─────────────────────────────────────────────────────────────
 
-pub fn age_from_timestamp(ts: Option<&chrono::DateTime<chrono::Utc>>) -> String {
+/// Kubernetes times are `jiff::Timestamp` since k8s-openapi 0.29; callers pass `&time.0`.
+pub fn age_from_timestamp(ts: Option<&k8s_openapi::jiff::Timestamp>) -> String {
     ts.map(|t| {
-        let secs = (chrono::Utc::now() - *t).num_seconds().max(0) as u64;
+        // Truncating division of the exact difference, as chrono's `num_seconds` did.
+        let ns = k8s_openapi::jiff::Timestamp::now().as_nanosecond() - t.as_nanosecond();
+        let secs = (ns / 1_000_000_000).max(0) as u64;
         format_age(secs)
     })
     .unwrap_or_else(|| "—".to_string())
+}
+
+/// The one conversion from a Kubernetes time to chrono. Every timestamp string that reaches the
+/// webview is still formatted with chrono (`to_rfc3339()` keeps `+00:00`, the
+/// `SecondsFormat::Secs, true` sites keep `Z`), so the strings are byte-identical to the 0.95 build.
+/// jiff's range (years -9999 to 9999) sits inside chrono's, so the fallback never fires.
+pub fn to_chrono(t: &k8s_openapi::jiff::Timestamp) -> chrono::DateTime<chrono::Utc> {
+    let ns = t.as_nanosecond();
+    chrono::DateTime::from_timestamp(
+        ns.div_euclid(1_000_000_000) as i64,
+        ns.rem_euclid(1_000_000_000) as u32,
+    )
+    .unwrap_or(chrono::DateTime::UNIX_EPOCH)
 }
 
 pub fn format_age(secs: u64) -> String {
@@ -374,7 +402,7 @@ pub(crate) use namespaced_or_all;
 
 #[cfg(test)]
 mod tests {
-    use super::{friendly_auth_error, kind_to_plural, parse_mem_bytes, parse_mem_mib};
+    use super::{age_from_timestamp, friendly_auth_error, kind_to_plural, parse_mem_bytes, parse_mem_mib, to_chrono};
 
     /// Regression test for the `endpointss` bug (docs/plan-kubeconfig-and-parity.md §3.1): the
     /// bare `+s` fallback used to turn "Endpoints" (already plural) into "endpointss".
@@ -424,5 +452,49 @@ mod tests {
         assert!(friendly_auth_error("connection refused").is_none());
         assert!(friendly_auth_error("dial tcp: i/o timeout").is_none());
         assert!(friendly_auth_error("").is_none());
+    }
+
+    // ─── Kubernetes time on k8s-openapi 0.29 (jiff) ──────────────────────────
+
+    fn ts(s: &str) -> k8s_openapi::jiff::Timestamp {
+        s.parse().expect("timestamp")
+    }
+
+    /// Every timestamp string that reaches the webview is formatted from the chrono value, so these
+    /// are the exact strings the 0.95 build produced: `+00:00` for `to_rfc3339()`, `Z` for the
+    /// `SecondsFormat::Secs, true` sites, and the sub-second part only where chrono printed it.
+    #[test]
+    fn to_chrono_keeps_both_webview_formats() {
+        use chrono::SecondsFormat;
+        let t = to_chrono(&ts("2026-12-10T05:06:07Z"));
+        assert_eq!(t.to_rfc3339(), "2026-12-10T05:06:07+00:00");
+        assert_eq!(t.to_rfc3339_opts(SecondsFormat::Secs, true), "2026-12-10T05:06:07Z");
+        let micro = to_chrono(&ts("2026-12-10T05:06:07.123456Z"));
+        assert_eq!(micro.to_rfc3339(), "2026-12-10T05:06:07.123456+00:00");
+        assert_eq!(micro.to_rfc3339_opts(SecondsFormat::Secs, true), "2026-12-10T05:06:07Z");
+        // Before 1970 the nanosecond part must stay positive (div_euclid / rem_euclid).
+        assert_eq!(to_chrono(&ts("1969-12-31T23:59:59.5Z")).to_rfc3339(), "1969-12-31T23:59:59.500+00:00");
+    }
+
+    /// The typed YAML tab serialises `Time` and `MicroTime` through serde: both must still be the
+    /// API server's own strings.
+    #[test]
+    fn k8s_time_types_serialise_to_the_apis_strings() {
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::{MicroTime, Time};
+        let t = serde_json::to_value(Time(ts("2026-12-10T05:06:07Z"))).expect("time");
+        assert_eq!(t, "2026-12-10T05:06:07Z");
+        let m = serde_json::to_value(MicroTime(ts("2026-12-10T05:06:07.123456Z"))).expect("micro");
+        assert_eq!(m, "2026-12-10T05:06:07.123456Z");
+    }
+
+    #[test]
+    fn age_from_timestamp_truncates_and_clamps() {
+        let now = k8s_openapi::jiff::Timestamp::now();
+        let ago = |secs: i64| now.checked_sub(k8s_openapi::jiff::SignedDuration::from_secs(secs)).expect("sub");
+        assert_eq!(age_from_timestamp(Some(&ago(90))), "1m");
+        assert_eq!(age_from_timestamp(Some(&ago(3 * 86400 + 2 * 3600))), "3d2h");
+        let future = now.checked_add(k8s_openapi::jiff::SignedDuration::from_secs(60)).expect("add");
+        assert_eq!(age_from_timestamp(Some(&future)), "0s");
+        assert_eq!(age_from_timestamp(None), "—");
     }
 }

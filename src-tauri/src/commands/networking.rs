@@ -234,7 +234,7 @@ pub async fn list_network_policies(
         .map_err(|e| format!("Failed to list network policies: {}", e))?;
     Ok(list.items.into_iter().map(|np| {
         let pod_selector = np.spec.as_ref().map(|s| {
-            s.pod_selector.match_labels.as_ref()
+            s.pod_selector.as_ref().and_then(|p| p.match_labels.as_ref())
                 .map(|ml| ml.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join(", "))
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| "All Pods".to_string())
@@ -354,7 +354,7 @@ pub async fn list_endpoint_slices(
             .cloned()
             .unwrap_or_default();
         // A nil `ready` condition means "consumers should interpret as ready" per the API docs.
-        let ready = eps.endpoints.iter()
+        let ready = eps.endpoints.iter().flatten()
             .filter(|e| e.conditions.as_ref().and_then(|c| c.ready).unwrap_or(true))
             .count() as i64;
         let ports = eps.ports.unwrap_or_default().iter().map(|p| {
@@ -368,7 +368,7 @@ pub async fn list_endpoint_slices(
             namespace: eps.metadata.namespace.clone().unwrap_or_default(),
             service,
             address_type: eps.address_type.clone(),
-            endpoints: eps.endpoints.len() as i64,
+            endpoints: eps.endpoints.as_ref().map_or(0, Vec::len) as i64,
             ready,
             ports,
             age: age_from_timestamp(eps.metadata.creation_timestamp.as_ref().map(|t| &t.0)),

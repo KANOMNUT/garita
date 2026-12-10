@@ -4,7 +4,7 @@ use kube::{api::ListParams, Api};
 use serde::{Deserialize, Serialize};
 
 use super::problems::event_time;
-use super::utils::{age_from_timestamp, client_for_context, friendly_auth_error};
+use super::utils::{age_from_timestamp, client_for_context, friendly_auth_error, to_chrono};
 
 // ─── ClusterInfo ──────────────────────────────────────────────────────────────
 
@@ -221,7 +221,7 @@ fn convert_event(e: K8sEvent) -> Event {
 
 /// RFC3339 (UTC, seconds): the one event-time rule (`problems::event_time`: last, eventTime, creation), else "".
 fn event_last_timestamp(e: &K8sEvent) -> String {
-    event_time(e).map(|t| t.to_rfc3339_opts(SecondsFormat::Secs, true)).unwrap_or_default()
+    event_time(e).map(|t| to_chrono(&t).to_rfc3339_opts(SecondsFormat::Secs, true)).unwrap_or_default()
 }
 
 #[tauri::command]

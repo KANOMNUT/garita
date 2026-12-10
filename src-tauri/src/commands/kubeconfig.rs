@@ -101,6 +101,59 @@ fn default_kubeconfig_display_path() -> String {
     Path::new(&home).join(".kube").join("config").to_string_lossy().to_string()
 }
 
+// ─── UTF-16 guard ────────────────────────────────────────────────────────────
+
+const UTF16_ERROR: &str = "This kubeconfig file isn't valid UTF-16 text.";
+
+/// kube 5.3's `Kubeconfig::read_from` decodes a file that starts with a UTF-16 byte order mark in
+/// 2-byte chunks and indexes `chunk[1]`, so a BOM followed by an odd number of bytes panics, and
+/// release builds abort on a panic. Every read of a kubeconfig file in the app goes through
+/// `read_kubeconfig_from` / `read_default_kubeconfig`, which refuse such a file first.
+/// A file that changes between this check and the read is not covered (nothing locks it).
+fn guard_utf16(path: &Path) -> Result<(), kube::config::KubeconfigError> {
+    use std::io::Read;
+    let odd = std::fs::File::open(path)
+        .ok()
+        .and_then(|mut f| {
+            let mut head = [0u8; 2];
+            f.read_exact(&mut head).ok()?;
+            let utf16 = matches!(head, [0xFF, 0xFE] | [0xFE, 0xFF]);
+            Some(utf16 && f.metadata().ok()?.len().saturating_sub(2) % 2 == 1)
+        })
+        .unwrap_or(false); // unreadable or short: `read_from` reports its own error
+    if odd {
+        return Err(kube::config::KubeconfigError::ReadConfig(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, UTF16_ERROR),
+            path.to_path_buf(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn read_kubeconfig_from(path: impl AsRef<Path>) -> Result<Kubeconfig, kube::config::KubeconfigError> {
+    guard_utf16(path.as_ref())?;
+    Kubeconfig::read_from(path)
+}
+
+/// The files `Kubeconfig::read()` reads: the non-empty `$KUBECONFIG` entries, else `~/.kube/config`.
+fn default_read_paths(kubeconfig_env: Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    if let Some(value) = kubeconfig_env {
+        let paths: Vec<PathBuf> =
+            std::env::split_paths(&value).filter(|p| !p.as_os_str().is_empty()).collect();
+        if !paths.is_empty() {
+            return paths;
+        }
+    }
+    std::env::home_dir().map(|h| h.join(".kube").join("config")).into_iter().collect()
+}
+
+pub(crate) fn read_default_kubeconfig() -> Result<Kubeconfig, kube::config::KubeconfigError> {
+    for path in default_read_paths(std::env::var_os("KUBECONFIG")) {
+        guard_utf16(&path)?;
+    }
+    Kubeconfig::read()
+}
+
 /// `Kubeconfig::read()` (the default kubeconfig, honouring `$KUBECONFIG`) followed by
 /// `.merge()`-ing every *enabled* registered entry, in registration order. Default-first,
 /// registered-in-order after — first-wins-by-name (§1.3), matching kubectl's own merge rule.
@@ -115,7 +168,7 @@ fn default_kubeconfig_display_path() -> String {
 /// it just yields the registered union. `list_kubeconfigs`'s default-row `error` field is the
 /// channel for surfacing a missing default to the user, not this function returning `Err`.
 pub fn load_merged_kubeconfig() -> anyhow::Result<Kubeconfig> {
-    let base = Kubeconfig::read().unwrap_or_default();
+    let base = read_default_kubeconfig().unwrap_or_default();
     Ok(merge_in_order(base, read_registered(enabled_registry_paths()).into_iter().map(|(_, kc)| kc)))
 }
 
@@ -127,7 +180,7 @@ fn enabled_registry_paths() -> Vec<String> {
 fn read_registered(paths: Vec<String>) -> Vec<(String, Kubeconfig)> {
     paths
         .into_iter()
-        .filter_map(|p| Kubeconfig::read_from(&p).ok().map(|kc| (p, kc)))
+        .filter_map(|p| read_kubeconfig_from(&p).ok().map(|kc| (p, kc)))
         .collect()
 }
 
@@ -162,7 +215,7 @@ pub(crate) fn enabled_kubeconfig_paths() -> Vec<String> {
 /// shadow it — §1.3). Unreadable entries are skipped, mirroring `load_merged_kubeconfig`.
 pub(crate) fn enabled_groups() -> Vec<(String, Kubeconfig)> {
     let mut groups = Vec::new();
-    if let Ok(kc) = Kubeconfig::read() {
+    if let Ok(kc) = read_default_kubeconfig() {
         groups.push((default_kubeconfig_display_path(), kc));
     }
     groups.extend(read_registered(enabled_registry_paths()));
@@ -200,7 +253,7 @@ fn validate_no_relative_paths(kc: &Kubeconfig) -> Result<(), String> {
         if let Some(auth) = kc
             .auth_infos
             .iter()
-            .find(|a| a.name == ctx.user)
+            .find(|a| ctx.user.as_deref() == Some(a.name.as_str()))
             .and_then(|a| a.auth_info.as_ref())
         {
             if let Some(p) = &auth.client_certificate {
@@ -281,11 +334,11 @@ fn entry_from_result(
 }
 
 fn build_default_entry() -> KubeconfigEntry {
-    entry_from_result(default_kubeconfig_display_path(), "default", true, false, Kubeconfig::read())
+    entry_from_result(default_kubeconfig_display_path(), "default", true, false, read_default_kubeconfig())
 }
 
 fn build_entry(path: String, enabled: bool, app_owned: bool) -> KubeconfigEntry {
-    let result = Kubeconfig::read_from(&path);
+    let result = read_kubeconfig_from(&path);
     entry_from_result(path, "registered", enabled, app_owned, result)
 }
 
@@ -395,7 +448,7 @@ pub async fn add_kubeconfig_path(path: String) -> Result<KubeconfigEntry, String
 
     // Validate it actually reads before registering — a file the user just picked that turns out
     // to be broken should not be silently added.
-    Kubeconfig::read_from(&path).map_err(|e| format!("Failed to read kubeconfig: {}", e))?;
+    read_kubeconfig_from(&path).map_err(|e| format!("Failed to read kubeconfig: {}", e))?;
 
     let mut reg = load_registry();
     if !reg.entries.iter().any(|e| e.path == path) {
@@ -474,16 +527,17 @@ mod tests {
             clusters: vec![NamedCluster {
                 name: cluster_name.to_string(),
                 cluster: Some(Cluster { server: Some(server.to_string()), ..Default::default() }),
+                ..Default::default()
             }],
-            auth_infos: vec![NamedAuthInfo { name: user_name.to_string(), auth_info: Some(AuthInfo::default()) }],
+            auth_infos: vec![NamedAuthInfo { name: user_name.to_string(), auth_info: Some(AuthInfo::default()), ..Default::default() }],
             contexts: vec![NamedContext {
                 name: ctx_name.to_string(),
                 context: Some(Context {
                     cluster: cluster_name.to_string(),
-                    user: user_name.to_string(),
-                    namespace: None,
-                    extensions: None,
+                    user: Some(user_name.to_string()),
+                    ..Default::default()
                 }),
+                ..Default::default()
             }],
             ..Default::default()
         }
@@ -697,7 +751,7 @@ contexts:
     /// The one place a test reads `Context.user`: kube 5.x makes it an `Option<String>`, so the
     /// bump changes this line only (e.g. `c.user.as_deref().unwrap_or_default()`).
     fn user_of(c: &Context) -> &str {
-        c.user.as_str()
+        c.user.as_deref().unwrap_or_default()
     }
 
     fn write_fixture(dir: &Path, rel: &str, yaml: &str) -> String {
@@ -866,5 +920,57 @@ contexts:
         let ok = Kubeconfig::from_yaml("kind: Config\ncontexts:\n- name: c\n  context: {cluster: c, user: u}\n").expect("ok");
         let merged = merge_in_order(base, [clash, ok]);
         assert_eq!(context_names(&merged), ["a", "c"]);
+    }
+
+    // ─── B5b: UTF-16 guard ───────────────────────────────────────────────────
+
+    fn write_bytes(dir: &Path, name: &str, bytes: &[u8]) -> String {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).expect("write fixture");
+        path.to_string_lossy().to_string()
+    }
+
+    /// kube 5.3 panics on a UTF-16 BOM followed by an odd number of bytes. The guard turns that
+    /// into an `Err` on every read path the app uses, for both byte orders.
+    #[test]
+    fn utf16_bom_with_odd_length_is_an_error_not_a_panic() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        for (name, bytes) in [("le.yaml", [0xFF, 0xFE, 0x41]), ("be.yaml", [0xFE, 0xFF, 0x41])] {
+            let path = write_bytes(dir.path(), name, &bytes);
+            let err = read_kubeconfig_from(&path).expect_err("odd-length UTF-16 must be refused");
+            assert!(err.to_string().contains(UTF16_ERROR), "{err}");
+            // The registry listing and the add command show the same text.
+            let entry = build_entry(path.clone(), true, false);
+            assert!(entry.error.as_deref().is_some_and(|e| e.contains(UTF16_ERROR)), "{:?}", entry.error);
+            assert!(read_registered(vec![path]).is_empty());
+        }
+    }
+
+    #[test]
+    fn utf16_guard_leaves_other_files_to_the_reader() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        // Even length after the BOM: the guard passes and kube decodes it (here to a non-config text).
+        let even = write_bytes(dir.path(), "even.yaml", &[0xFF, 0xFE, 0x41, 0x00]);
+        let err = read_kubeconfig_from(&even).expect_err("`A` is not a kubeconfig");
+        assert!(!err.to_string().contains(UTF16_ERROR), "{err}");
+        // A real UTF-16LE kubeconfig with a BOM is read (kube 5.x decodes it; 0.95 could not).
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(DEFAULT_YAML.encode_utf16().flat_map(u16::to_le_bytes));
+        let kc = read_kubeconfig_from(write_bytes(dir.path(), "real.yaml", &bytes)).expect("UTF-16LE kubeconfig");
+        assert_eq!(context_names(&kc), ["eks", "gke", "aks", "token"]);
+        // A missing file and a one-byte file are the reader's errors, not the guard's.
+        assert!(guard_utf16(&dir.path().join("missing.yaml")).is_ok());
+        assert!(guard_utf16(Path::new(&write_bytes(dir.path(), "one.yaml", &[0xFF]))).is_ok());
+    }
+
+    #[test]
+    fn default_read_paths_follow_kubeconfig_then_home() {
+        let a = PathBuf::from("a-config");
+        let b = PathBuf::from("b-config");
+        let joined = std::env::join_paths([&a, &b]).expect("join");
+        assert_eq!(default_read_paths(Some(joined)), [a, b]);
+        let fallback = default_read_paths(None);
+        assert!(fallback.iter().all(|p| p.ends_with(Path::new(".kube").join("config"))), "{fallback:?}");
+        assert_eq!(default_read_paths(Some(std::ffi::OsString::new())), fallback, "an empty $KUBECONFIG falls through");
     }
 }

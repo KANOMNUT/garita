@@ -165,22 +165,22 @@ fn collect_refs(i: &Inputs) -> Refs {
         }
     }
     for d in i.deploys.iter().flatten() {
-        if let Some(s) = d.spec.as_ref().and_then(|s| s.template.spec.as_ref()) {
+        if let Some(s) = d.spec.template.spec.as_ref() {
             r.spec(&ns_of(&d.metadata), s);
         }
     }
     for d in i.stss.iter().flatten() {
-        if let Some(s) = d.spec.as_ref().and_then(|s| s.template.spec.as_ref()) {
+        if let Some(s) = d.spec.template.spec.as_ref() {
             r.spec(&ns_of(&d.metadata), s);
         }
     }
     for d in i.dss.iter().flatten() {
-        if let Some(s) = d.spec.as_ref().and_then(|s| s.template.spec.as_ref()) {
+        if let Some(s) = d.spec.template.spec.as_ref() {
             r.spec(&ns_of(&d.metadata), s);
         }
     }
     for d in i.rss.iter().flatten() {
-        if let Some(s) = d.spec.as_ref().and_then(|s| s.template.as_ref()).and_then(|t| t.spec.as_ref()) {
+        if let Some(s) = d.spec.template.as_ref().and_then(|t| t.spec.as_ref()) {
             r.spec(&ns_of(&d.metadata), s);
         }
     }
@@ -190,7 +190,7 @@ fn collect_refs(i: &Inputs) -> Refs {
         }
     }
     for d in i.crons.iter().flatten() {
-        let tpl = d.spec.as_ref().and_then(|s| s.job_template.spec.as_ref());
+        let tpl = d.spec.job_template.spec.as_ref();
         if let Some(s) = tpl.and_then(|j| j.template.spec.as_ref()) {
             r.spec(&ns_of(&d.metadata), s);
         }
@@ -345,13 +345,13 @@ pub(crate) fn find_unused(i: &Inputs, all: bool) -> Vec<UnusedCandidate> {
     }
     for d in i.deploys.iter().flatten() {
         let ns = ns_of(&d.metadata);
-        if shown(&ns) && d.spec.as_ref().and_then(|s| s.replicas) == Some(0) {
+        if shown(&ns) && d.spec.replicas == Some(0) {
             out.push(cand("deploy", &ns, d.metadata.name.as_deref().unwrap_or(""), "zero-replicas", "spec.replicas is 0."));
         }
     }
     for d in i.stss.iter().flatten() {
         let ns = ns_of(&d.metadata);
-        if shown(&ns) && d.spec.as_ref().and_then(|s| s.replicas) == Some(0) {
+        if shown(&ns) && d.spec.replicas == Some(0) {
             out.push(cand("sts", &ns, d.metadata.name.as_deref().unwrap_or(""), "zero-replicas", "spec.replicas is 0."));
         }
     }

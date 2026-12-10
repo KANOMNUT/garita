@@ -142,7 +142,7 @@ pub(crate) fn policy_model(np: &NetworkPolicy) -> Option<PolicyModel> {
     let egress = spec.egress.as_deref().unwrap_or(&[]);
     Some(PolicyModel {
         name: np.metadata.name.clone().unwrap_or_default(),
-        pod_selector: selector_model(&spec.pod_selector),
+        pod_selector: selector_model(&spec.pod_selector.clone().unwrap_or_default()),
         policy_types: effective_policy_types(spec.policy_types.as_ref(), !egress.is_empty()),
         ingress: spec.ingress.iter().flatten().map(|r| rule_model(r.from.as_ref(), r.ports.as_ref())).collect(),
         egress: egress.iter().map(|r| rule_model(r.to.as_ref(), r.ports.as_ref())).collect(),

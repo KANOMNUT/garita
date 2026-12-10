@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use super::extras::ResourceCondition;
-use super::utils::{age_from_timestamp, client_for_context};
+use super::utils::{age_from_timestamp, client_for_context, to_chrono};
 
 /// One namespace for the Namespaces page, the namespace picker and every consumer that needs only
 /// names. Mirrors `NamespaceRow` in `src/types/k8s.ts`.
@@ -30,7 +30,7 @@ pub struct NamespaceRow {
 /// namespace with no `spec` and no `status` still yields a row.
 pub(crate) fn namespace_row(ns: Namespace) -> NamespaceRow {
     let age = age_from_timestamp(ns.metadata.creation_timestamp.as_ref().map(|t| &t.0));
-    let deletion_timestamp = ns.metadata.deletion_timestamp.as_ref().map(|t| t.0.to_rfc3339());
+    let deletion_timestamp = ns.metadata.deletion_timestamp.as_ref().map(|t| to_chrono(&t.0).to_rfc3339());
     let phase = ns.status.as_ref().and_then(|s| s.phase.clone()).unwrap_or_default();
     let conditions = ns
         .status
@@ -44,7 +44,7 @@ pub(crate) fn namespace_row(ns: Namespace) -> NamespaceRow {
             message: c.message.unwrap_or_default(),
             last_transition: c
                 .last_transition_time
-                .map(|t| t.0.to_rfc3339())
+                .map(|t| to_chrono(&t.0).to_rfc3339())
                 .unwrap_or_default(),
         })
         .collect();

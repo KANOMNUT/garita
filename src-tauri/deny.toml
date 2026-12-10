@@ -35,6 +35,25 @@ ignore = [
   # gtk4, and at the 2027-01-10 dependency review
   # (docs/impl/security-dependency-fix-plan.md §4, §10).
   { id = "RUSTSEC-2024-0429", reason = "Linux-only glib 0.18 via Tauri's gtk ^0.18 stack; VariantStrIter has no caller; no Tauri 2 release accepts glib >= 0.20. Drop when wry/tao/muda leave gtk 0.18." },
+
+  # chrono 0.4, RUSTSEC-2026-0543: unmaintained in every version, no fixed release; it is a direct
+  # dependency. Garita uses it for its own clocks (app log, journal, certificate times) and to
+  # format Kubernetes timestamps for the webview. Way out: move those uses to jiff, which the
+  # kube 5.3 / k8s-openapi 0.29 bump already brings in, then drop chrono and this entry.
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fix; used only for Garita's own clocks and webview timestamp strings. Way out: migrate to jiff (a dependency since the kube 5.3 bump)." },
+
+  # zip 4.6.1, RUSTSEC-2026-0367, 0368, 0369, 0429, 0545 and 0548. It is reached only through
+  # tauri-plugin-updater 2.13.2, the newest 2.x release; zip 9 or later exists only in the 3.0.0
+  # alpha line of the updater. The in-app install runs on macOS only (Linux and Windows get an
+  # update notice and extract nothing), and the archive it extracts is the one signed with the
+  # updater key. Way out: updater 3.x with zip >= 9, then drop these six entries. The security
+  # review of the release (B7f) confirms whether the extract path can run on unsigned input.
+  { id = "RUSTSEC-2026-0367", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
+  { id = "RUSTSEC-2026-0368", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
+  { id = "RUSTSEC-2026-0369", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
+  { id = "RUSTSEC-2026-0429", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
+  { id = "RUSTSEC-2026-0545", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
+  { id = "RUSTSEC-2026-0548", reason = "zip 4.6.1 via tauri-plugin-updater 2.13.2 (newest 2.x); only extracts the signed updater archive. Way out: updater 3.x with zip >= 9." },
 ]
 
 [licenses]
