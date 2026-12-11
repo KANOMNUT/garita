@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use kube::{Client, Config};
-use kube::config::KubeConfigOptions;
+use kube::config::{ExecAuthCluster, KubeConfigOptions, Kubeconfig, KubeconfigError};
 
 // ─── Caches ──────────────────────────────────────────────────────────────────
 
@@ -192,6 +192,94 @@ async fn client_for_context_inner(context: &str) -> anyhow::Result<Client> {
         }
     }
 
+    let config = build_config(kubeconfig, context).await?;
+    let client = Client::try_from(config)?;
+
+    // Cache the new client
+    if let Ok(mut map) = client_cache().lock() {
+        map.insert(context.to_string(), client.clone());
+    }
+
+    Ok(client)
+}
+
+/// Whether `e` is kube's loader choking on a proxy environment variable: `ParseNoProxy` (`NO_PROXY`
+/// that kube's private parser rejects) or `ParseProxyUrl` (an unparsable `HTTPS_PROXY`). Nothing else.
+fn env_proxy_error(e: &KubeconfigError) -> bool {
+    matches!(e, KubeconfigError::ParseNoProxy(_) | KubeconfigError::ParseProxyUrl(_))
+}
+
+/// The `Config` kube's loader builds for a named context (no cluster or user override), minus its
+/// last step, the proxy lookup that reads `HTTPS_PROXY` / `NO_PROXY`. `proxy_url` stays `None`.
+/// Used only when that lookup failed (`env_proxy_error`); `commands::utils::tests` compares it with
+/// kube's own `Config::from_custom_kubeconfig` field by field. The CA bytes come from the kubeconfig,
+/// which is untrusted: no `unwrap`, `expect` or indexing here (`panic = "abort"` in release).
+fn config_without_env_proxy(kubeconfig: &Kubeconfig, context: &str) -> anyhow::Result<Config> {
+    let ctx = kubeconfig
+        .contexts
+        .iter()
+        .find(|c| c.name == context)
+        .and_then(|c| c.context.as_ref())
+        .ok_or_else(|| KubeconfigError::LoadContext(context.to_string()))?;
+    let cluster = kubeconfig
+        .clusters
+        .iter()
+        .find(|c| c.name == ctx.cluster)
+        .and_then(|c| c.cluster.as_ref())
+        .ok_or_else(|| KubeconfigError::LoadClusterOfContext(ctx.cluster.clone()))?;
+    // Like kube (and client-go): a context whose user is unset or missing connects with no credentials.
+    let mut auth_info = ctx
+        .user
+        .as_ref()
+        .and_then(|u| kubeconfig.auth_infos.iter().find(|a| &a.name == u))
+        .and_then(|a| a.auth_info.clone())
+        .unwrap_or_default();
+    let exec_cluster = ExecAuthCluster::try_from(cluster)?;
+    if let Some(exec) = auth_info.exec.as_mut() {
+        if exec.provide_cluster_info {
+            exec.cluster = Some(exec_cluster.clone());
+        }
+    }
+    let url = cluster
+        .server
+        .as_deref()
+        .ok_or(KubeconfigError::MissingClusterUrl)?
+        .parse::<http::Uri>()
+        .map_err(KubeconfigError::ParseClusterUrl)?;
+
+    let mut config = Config::new(url);
+    config.default_namespace = ctx.namespace.clone().unwrap_or_else(|| "default".to_string());
+    config.accept_invalid_certs = cluster.insecure_skip_tls_verify.unwrap_or(false);
+    config.disable_compression = cluster.disable_compression.unwrap_or(false);
+    config.tls_server_name = cluster.tls_server_name.clone();
+    config.auth_info = auth_info;
+    config.root_cert = exec_cluster
+        .certificate_authority_data
+        .as_deref()
+        .map(certificate_ders)
+        .transpose()?;
+    Ok(config)
+}
+
+/// The DER of every PEM `CERTIFICATE` block, in order. A well-formed block with another label is
+/// skipped, as kube's `certs()` does; any other PEM error fails (the iterator itself ends quietly on
+/// the trailing `MissingHeader`). The error text is categorical, never the input.
+fn certificate_ders(pem: &[u8]) -> anyhow::Result<Vec<Vec<u8>>> {
+    let mut out = Vec::new();
+    for item in x509_parser::pem::Pem::iter_from_buffer(pem) {
+        let block = item.map_err(|e| anyhow::anyhow!("failed to parse PEM-encoded certificates: {e}"))?;
+        if block.label == "CERTIFICATE" {
+            out.push(block.contents);
+        }
+    }
+    Ok(out)
+}
+
+/// Everything `client_for_context` does to a kubeconfig before `Client::try_from`. `effective_proxy`
+/// runs first, with `?`: it parses the kubeconfig `proxy-url` with the same parser, so a
+/// `ParseProxyUrl` out of kube's loader can only come from the `HTTPS_PROXY` / `https_proxy`
+/// environment.
+async fn build_config(kubeconfig: Kubeconfig, context: &str) -> anyhow::Result<Config> {
     let options = KubeConfigOptions {
         context: Some(context.to_string()),
         cluster: None,
@@ -201,7 +289,15 @@ async fn client_for_context_inner(context: &str) -> anyhow::Result<Client> {
         super::context::proxy_url_for_context(&kubeconfig, context).as_deref(),
         super::context::insecure_for_context(&kubeconfig, context),
     ).map_err(anyhow::Error::msg)?;
-    let mut config = Config::from_custom_kubeconfig(kubeconfig, &options).await?;
+    // kube's loader reads HTTPS_PROXY and NO_PROXY and fails the whole build on a value it cannot
+    // parse, although the proxy it finds is replaced below. On exactly that error, build the same
+    // Config without the proxy step. The environment is never changed: Helm, exec plugins, the
+    // updater and a relaunched app keep seeing it as it is (see cluster-access.md, "Env proxies").
+    // Delete this arm once kube-client stops failing on proxy variables.
+    let mut config = match Config::from_custom_kubeconfig(kubeconfig.clone(), &options).await {
+        Err(e) if env_proxy_error(&e) => config_without_env_proxy(&kubeconfig, context)?,
+        other => other?,
+    };
     config.proxy_url = proxy; // T51-7: kubeconfig proxy-url only, never the environment
     // kube 4.0 removed the default read timeout (0.95: 295 s). Set it back so a dead API server
     // still fails a call instead of hanging it. `reset_reader_on_write` stays off, as on 0.95: on,
@@ -212,14 +308,7 @@ async fn client_for_context_inner(context: &str) -> anyhow::Result<Client> {
     // eviction that a PodDisruptionBudget refuses answers 429, so a retry would hold the call for
     // minutes and hide the refusal the drain reports. 0.95 never retried; keep it that way.
     config.default_retry = false;
-    let client = Client::try_from(config)?;
-
-    // Cache the new client
-    if let Ok(mut map) = client_cache().lock() {
-        map.insert(context.to_string(), client.clone());
-    }
-
-    Ok(client)
+    Ok(config)
 }
 
 // ─── Provider auth-error hints ────────────────────────────────────────────────
@@ -483,6 +572,266 @@ mod tests {
         assert!(text.starts_with("failed to parse kubeconfig YAML"), "{text}");
         // Ordinary multi-line text without the marker is kept (apart from `scrub`).
         assert_eq!(safe_error_text("line one\nline two"), "line one\nline two");
+    }
+
+    // ─── Env proxy fallback (U-NP) ───────────────────────────────────────────
+
+    use super::{build_config, config_without_env_proxy, env_proxy_error};
+    use kube::config::{Kubeconfig, KubeConfigOptions, KubeconfigError};
+    use kube::Config;
+
+    /// Every case that needs proxy variables re-runs this test binary with them set (never
+    /// `set_var` in-process, as kube's own tests do): the child tests below return at once unless
+    /// their marker is set. Names match case-insensitively on Windows, so only the upper-case ones
+    /// are ever set.
+    const PROXY_VARS: [&str; 6] = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy"];
+    const CASE_MARKER: &str = "GARITA_TEST_ENV_PROXY_CASE";
+    const PARITY_MARKER: &str = "GARITA_TEST_ENV_PROXY_PARITY";
+
+    fn run_child(test: &str, marker: (&str, &str), env: &[(&str, &str)]) {
+        let mut cmd = std::process::Command::new(std::env::current_exe().expect("current exe"));
+        cmd.args(["--exact", &format!("commands::utils::tests::{test}")]);
+        for var in PROXY_VARS.iter().chain([&CASE_MARKER, &PARITY_MARKER]) {
+            cmd.env_remove(var);
+        }
+        cmd.env(marker.0, marker.1);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("run the test binary");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && stdout.contains("1 passed"),
+            "{test} ({}={}): {stdout}\n{}",
+            marker.0,
+            marker.1,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    const CTX: &str = "garita-test";
+    const KUBECONFIG_PROXY: &str = "http://proxy.example.test:3128";
+
+    fn one_context(proxy_url: Option<&str>) -> Kubeconfig {
+        let proxy = proxy_url.map(|p| format!("    proxy-url: {p}\n")).unwrap_or_default();
+        Kubeconfig::from_yaml(&format!(
+            "clusters:\n- name: c\n  cluster:\n    server: https://cluster.example.test:6443\n{proxy}\
+             contexts:\n- name: {CTX}\n  context: {{ cluster: c, user: u }}\n\
+             users:\n- name: u\n  user: {{}}\ncurrent-context: {CTX}\n"
+        ))
+        .expect("kubeconfig")
+    }
+
+    fn options(context: &str) -> KubeConfigOptions {
+        KubeConfigOptions { context: Some(context.to_string()), cluster: None, user: None }
+    }
+
+    fn uri(s: &str) -> http::Uri {
+        s.parse().expect("uri")
+    }
+
+    /// `kube`: which loader error the environment must cause (`None`: the control, kube succeeds).
+    /// `proxy_url`: the kubeconfig's own `proxy-url`, which is also what `build_config` must return.
+    struct Case {
+        proxy_url: Option<&'static str>,
+        env: &'static [(&'static str, &'static str)],
+        kube: Option<&'static str>,
+    }
+
+    const CASES: &[Case] = &[
+        Case { proxy_url: Some(KUBECONFIG_PROXY), env: &[("NO_PROXY", "<local>")], kube: Some("no_proxy") },
+        Case { proxy_url: Some(KUBECONFIG_PROXY), env: &[("NO_PROXY", "example.test,")], kube: Some("no_proxy") },
+        Case { proxy_url: Some(KUBECONFIG_PROXY), env: &[("NO_PROXY", " ")], kube: Some("no_proxy") },
+        Case { proxy_url: Some(KUBECONFIG_PROXY), env: &[("NO_PROXY", "no/host")], kube: Some("no_proxy") },
+        Case { proxy_url: None, env: &[("HTTPS_PROXY", "http://bad host")], kube: Some("proxy_url") },
+        Case {
+            proxy_url: None,
+            env: &[("HTTPS_PROXY", "http://127.0.0.1:9"), ("NO_PROXY", "<local>")],
+            kube: Some("no_proxy"),
+        },
+        // Control: a NO_PROXY that parses. kube succeeds (and drops the proxy for this host); so does
+        // `build_config`, which ignores NO_PROXY and keeps the kubeconfig's proxy-url.
+        Case { proxy_url: Some(KUBECONFIG_PROXY), env: &[("NO_PROXY", "10.0.0.0/8,.example.test")], kube: None },
+    ];
+
+    fn loader_error(e: &KubeconfigError) -> &'static str {
+        match e {
+            KubeconfigError::ParseNoProxy(_) => "no_proxy",
+            KubeconfigError::ParseProxyUrl(_) => "proxy_url",
+            _ => "other",
+        }
+    }
+
+    #[test]
+    fn env_proxy_errors_are_only_the_two_env_reads() {
+        let bad_proxy = "http://a b".parse::<http::Uri>().expect_err("a space is not a URI");
+        assert!(env_proxy_error(&KubeconfigError::ParseProxyUrl(bad_proxy)));
+        assert!(env_proxy_error(&KubeconfigError::ParseNoProxy(kube::config::NoProxyError::EmptyValue)));
+        assert!(!env_proxy_error(&KubeconfigError::CurrentContextNotSet));
+        assert!(!env_proxy_error(&KubeconfigError::LoadContext("c".into())));
+        assert!(!env_proxy_error(&KubeconfigError::MissingClusterUrl));
+        let bad_url = "http://a b".parse::<http::Uri>().expect_err("a space is not a URI");
+        assert!(!env_proxy_error(&KubeconfigError::ParseClusterUrl(bad_url)));
+    }
+
+    /// Parent: one child per case; the child proves the variable reached kube, then checks `build_config`.
+    #[test]
+    fn unparsable_env_proxy_does_not_stop_the_build() {
+        for (i, case) in CASES.iter().enumerate() {
+            run_child("env_proxy_case_child", (CASE_MARKER, &i.to_string()), case.env);
+        }
+    }
+
+    /// Does nothing unless started by `unparsable_env_proxy_does_not_stop_the_build`.
+    #[tokio::test]
+    async fn env_proxy_case_child() {
+        let Ok(i) = std::env::var(CASE_MARKER) else { return };
+        let case = CASES.get(i.parse::<usize>().expect("case index")).expect("case");
+        let kc = one_context(case.proxy_url);
+        let kube = Config::from_custom_kubeconfig(kc.clone(), &options(CTX)).await;
+        match (case.kube, &kube) {
+            (Some(want), Err(e)) => {
+                assert_eq!(loader_error(e), want, "{e}");
+                assert!(env_proxy_error(e));
+            }
+            (None, Ok(_)) => {}
+            (want, got) => panic!("kube loader: wanted {want:?}, got {:?}", got.as_ref().map(|_| ()).map_err(|e| e.to_string())),
+        }
+        let config = build_config(kc, CTX).await.expect("build_config must not fail on a proxy variable");
+        assert_eq!(config.proxy_url, case.proxy_url.map(uri), "proxy comes from the kubeconfig only");
+        assert_eq!(config.cluster_url, uri("https://cluster.example.test:6443"));
+        assert!(!config.default_retry);
+        assert_eq!(config.read_timeout, Some(super::READ_TIMEOUT));
+    }
+
+    const NON_CERT_BLOCK: &str = "-----BEGIN X509 CRL-----\nAAAA\n-----END X509 CRL-----\n";
+
+    fn parity_kubeconfig() -> Kubeconfig {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let pem = crate::commands::tls_cert::tests::FIXTURE_PEM;
+        let ca = STANDARD.encode(format!("{pem}{NON_CERT_BLOCK}{pem}"));
+        Kubeconfig::from_yaml(&format!(
+            "clusters:\n\
+             - name: a\n  cluster:\n    server: https://a.example.test:6443\n    certificate-authority-data: {ca}\n    \
+             tls-server-name: api.example.test\n    disable-compression: true\n\
+             - name: b\n  cluster:\n    server: https://b.example.test:6443\n    insecure-skip-tls-verify: true\n\
+             contexts:\n\
+             - name: exec\n  context: {{ cluster: a, user: exec-user, namespace: team-a }}\n\
+             - name: token\n  context: {{ cluster: b, user: token-user }}\n\
+             - name: ghost\n  context: {{ cluster: a, user: nobody }}\n\
+             users:\n\
+             - name: exec-user\n  user:\n    exec:\n      apiVersion: client.authentication.k8s.io/v1\n      \
+             command: garita-test-plugin\n      args: [get-token]\n      env:\n      - name: PLACEHOLDER_VAR\n        \
+             value: placeholder-value\n      provideClusterInfo: true\n\
+             - name: token-user\n  user:\n    token: placeholder-token\n\
+             current-context: exec\n"
+        ))
+        .expect("kubeconfig")
+    }
+
+    /// Parent: the fallback must build the same `Config` as kube's loader, so run the child with the
+    /// proxy variables removed (kube's loader reads them).
+    #[test]
+    fn fallback_config_matches_kubes_loader() {
+        run_child("fallback_parity_child", (PARITY_MARKER, "1"), &[]);
+    }
+
+    /// Does nothing unless started by `fallback_config_matches_kubes_loader`. Compares every field of
+    /// kube 5.3's `Config` except `proxy_url` (the one thing the fallback leaves out), taken before
+    /// Garita's own overrides. `Config` has no `PartialEq`; every field is compared directly, and the
+    /// whole `Debug` text is compared last so a field added by a later kube cannot slip through.
+    #[tokio::test]
+    async fn fallback_parity_child() {
+        if std::env::var(PARITY_MARKER).is_err() {
+            return;
+        }
+        assert!(PROXY_VARS.iter().all(|v| std::env::var(v).is_err()), "the parity child needs a clean environment");
+        let kc = parity_kubeconfig();
+        for name in ["exec", "token", "ghost"] {
+            let kube = Config::from_custom_kubeconfig(kc.clone(), &options(name)).await.expect("kube loader");
+            let ours = config_without_env_proxy(&kc, name).expect("fallback");
+            assert_eq!(ours.cluster_url, kube.cluster_url, "{name}");
+            assert_eq!(ours.default_namespace, kube.default_namespace, "{name}");
+            assert_eq!(ours.root_cert, kube.root_cert, "{name}");
+            assert_eq!(ours.root_cert_file, kube.root_cert_file, "{name}");
+            assert_eq!(ours.connect_timeout, kube.connect_timeout, "{name}");
+            assert_eq!(ours.read_timeout, kube.read_timeout, "{name}");
+            assert_eq!(ours.write_timeout, kube.write_timeout, "{name}");
+            assert_eq!(ours.reset_reader_on_write, kube.reset_reader_on_write, "{name}");
+            assert_eq!(ours.accept_invalid_certs, kube.accept_invalid_certs, "{name}");
+            assert_eq!(ours.disable_compression, kube.disable_compression, "{name}");
+            assert_eq!(ours.tls_server_name, kube.tls_server_name, "{name}");
+            assert_eq!(ours.headers, kube.headers, "{name}");
+            assert_eq!(ours.default_retry, kube.default_retry, "{name}");
+            // `auth_info.exec.cluster` is `#[serde(skip)]` on `ExecConfig`, so the JSON of `auth_info`
+            // does not carry it: compare it on its own. `ExecAuthCluster` has no `PartialEq` outside
+            // kube's own tests, but it serialises (CA bytes included).
+            let json = |c: &Config| serde_json::to_value(&c.auth_info).expect("auth_info");
+            assert_eq!(json(&ours), json(&kube), "{name}");
+            let exec_cluster = |c: &Config| {
+                serde_json::to_value(c.auth_info.exec.as_ref().and_then(|e| e.cluster.as_ref())).expect("exec cluster")
+            };
+            assert_eq!(exec_cluster(&ours), exec_cluster(&kube), "{name}");
+            // Premise: the child's environment gave kube no proxy, so the one skipped field agrees too.
+            assert!(kube.proxy_url.is_none() && ours.proxy_url.is_none(), "{name}");
+            assert_eq!(format!("{ours:?}"), format!("{kube:?}"), "{name}");
+            match name {
+                "exec" => {
+                    assert_eq!(ours.root_cert.as_ref().map(Vec::len), Some(2), "two certificates, the CRL block skipped");
+                    assert_eq!(ours.default_namespace, "team-a");
+                    assert!(ours.disable_compression);
+                    assert_eq!(ours.tls_server_name.as_deref(), Some("api.example.test"));
+                    let cluster = exec_cluster(&ours);
+                    assert!(cluster.is_object(), "provideClusterInfo must fill exec.cluster: {cluster}");
+                }
+                "token" => {
+                    assert_eq!(ours.root_cert, None);
+                    assert!(ours.accept_invalid_certs);
+                    assert_eq!(ours.default_namespace, "default");
+                    assert!(ours.auth_info.token.is_some());
+                }
+                _ => assert!(ours.auth_info.exec.is_none() && ours.auth_info.token.is_none(), "missing user: no credentials"),
+            }
+        }
+    }
+
+    /// The fallback refuses what kube's loader refuses, so a broken kubeconfig is not rescued into a
+    /// half-built client. None of these errors depends on the environment: they all come before kube
+    /// reads a proxy variable.
+    #[tokio::test]
+    async fn fallback_refuses_what_kubes_loader_refuses() {
+        let yaml = |cluster: &str, context: &str| {
+            Kubeconfig::from_yaml(&format!(
+                "clusters:\n- name: c\n  cluster:\n{cluster}\ncontexts:\n- name: x\n  context: {{ {context} }}\n\
+                 users:\n- name: u\n  user: {{}}\n"
+            ))
+            .expect("kubeconfig")
+        };
+        let cases = [
+            ("unknown context", yaml("    server: https://c.example.test", "cluster: c"), "nope"),
+            ("missing cluster", yaml("    server: https://c.example.test", "cluster: gone"), "x"),
+            ("no server", yaml("    insecure-skip-tls-verify: true", "cluster: c"), "x"),
+            ("unparsable server", yaml("    server: http://bad host", "cluster: c"), "x"),
+            (
+                "armor error in the CA",
+                yaml(
+                    "    server: https://c.example.test\n    certificate-authority-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCiEhISEKLS0tLS1FTkQgQ0VSVElGSUNBVEUtLS0tLQo=",
+                    "cluster: c",
+                ),
+                "x",
+            ),
+        ];
+        for (what, kc, ctx) in cases {
+            let kube = Config::from_custom_kubeconfig(kc.clone(), &options(ctx)).await.expect_err(what);
+            let ours = config_without_env_proxy(&kc, ctx).expect_err(what);
+            assert!(!env_proxy_error(&kube), "{what}: {kube}");
+            let (k, o) = (kube.to_string(), ours.to_string());
+            // The CA case words the PEM error differently (another PEM crate); the prefix is the same.
+            assert_eq!(k.split(':').next(), o.split(':').next(), "{what}: kube `{k}`, fallback `{o}`");
+            // And `build_config` passes the kube error through unchanged.
+            let built = build_config(kc, ctx).await.expect_err(what);
+            assert_eq!(built.to_string(), k, "{what}");
+        }
     }
 
     #[test]

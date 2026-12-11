@@ -154,6 +154,10 @@ cargo test --lib --no-run
 rc=0
 HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost \
   cargo test --lib --offline live -- --ignored --test-threads=1 --nocapture || rc=$?
+# kube's loader cannot parse this HTTPS_PROXY (the base context has no proxy-url, so it reads it) or
+# this NO_PROXY (the -http context has a proxy-url, so it reads that): both must connect anyway (U-NP).
+HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY='http://127.0.0.1:9 junk' NO_PROXY='127.0.0.1,localhost,<local>,' \
+  cargo test --lib --offline live::proxy::through_http_proxy -- --ignored --exact --test-threads=1 --nocapture || rc=$?
 
 echo "--- squid access log (CONNECT lines) ---"
 docker exec garita-live-squid sh -c 'grep CONNECT /var/log/squid/access.log' | tail -n 5 || true
