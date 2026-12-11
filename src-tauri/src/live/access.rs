@@ -1,6 +1,6 @@
 //! can_i, per-kind reads (gvk_for), API presence.
 use super::{fixture, js, Ns};
-use crate::commands::{access, nodes, pods, presence};
+use crate::commands::{access, mesh, nodes, pods, presence};
 
 #[tokio::test]
 #[ignore]
@@ -75,4 +75,20 @@ async fn api_presence_reports_core_groups() {
     assert!(r.iter().all(|p| ["installed", "absent", "unknown"].contains(&p.state.as_str())));
     // a fresh kind cluster has no cert-manager / argocd / flux
     assert!(r.iter().any(|p| p.state == "absent"));
+}
+
+#[tokio::test]
+#[ignore]
+async fn mesh_apis_are_all_absent_on_a_plain_cluster() {
+    let Some(ctx) = super::ctx() else { return };
+    let rows = mesh::list_mesh_apis(ctx.clone()).await.unwrap();
+    println!("mesh: {}", js(&rows));
+    // kind ships no mesh CRDs and the harness never writes cluster-scoped objects (T51-6).
+    let keys: Vec<&str> = rows.iter().map(|r| r.mesh.as_str()).collect();
+    assert_eq!(keys, ["istio", "linkerd", "cilium", "gamma", "consul", "kuma", "aws-lattice"]);
+    for r in &rows {
+        assert_eq!(r.state, "absent", "{}: {}", r.mesh, r.message);
+        assert_eq!(r.message, "", "{}", r.mesh);
+        assert!(r.groups.is_empty(), "{}: {}", r.mesh, js(&r.groups));
+    }
 }

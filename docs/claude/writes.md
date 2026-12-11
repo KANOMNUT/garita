@@ -215,7 +215,7 @@ After one document in `Deserializer::from_str` fails, `.next()` **never returns 
 
 ### Other frozen rules
 
-- **Plural and scope come from discovery** (`kube::discovery::oneshot::pinned_kind`), never `kind_to_plural`.
+- **Plural and scope come from discovery** (`kube::discovery::oneshot::pinned_kind`), never a suffix rule (the old `kind_to_plural`, deleted in v2.5.0).
 - Never split on the literal `---` (appears inside block scalars/PEM).
 - `split_yaml_documents` is `pub(crate)`; `diff_manifests` / `index_manifest` in `helm.rs` also use it, with their own hang-not-fail test.
 - Document count obeys the bulk limit (G2); the dialog has the read-only block, typed cluster label and `mergeFromFileEquiv` note (never `kubectl apply`).

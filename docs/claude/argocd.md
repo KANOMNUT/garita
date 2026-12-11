@@ -34,7 +34,7 @@ ArgoCD v2.8+ (`resourceHealthSource: appTree`) keeps per-resource health only in
 | `batch/Job` | `Complete=True` | `Failed=True` Degraded; else Progressing |
 | everything else | always Healthy (no fetch) | Sync shows drift |
 
-Fetch failure (resource deleted since reconcile): `Missing`. `kind_to_plural()` handles irregular plurals for `ApiResource`.
+Fetch failure (resource deleted since reconcile): `Missing`. Each of the ten fetched kinds carries its literal plural in `k8s_resource_health` (no discovery call per resource, no suffix rule).
 
 **Sync and Health are independent; never collapse or fall back one to the other.** Sync (`status.resources[].status`) = does the cluster match git. Health (K8s `.status`) = does it work. A hand-edited ConfigMap goes `OutOfSync` after the next reconcile (~3 min) and stays `Healthy`.
 
