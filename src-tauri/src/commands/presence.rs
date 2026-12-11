@@ -1,5 +1,9 @@
 use futures::future::join_all;
-use kube::{discovery, error::DiscoveryError, Client, Error as KubeError};
+use kube::{
+    discovery::{self, Scope},
+    error::DiscoveryError,
+    Client, Error as KubeError,
+};
 use serde::{Deserialize, Serialize};
 
 use super::utils::client_for_context;
@@ -27,15 +31,25 @@ const PROBES: &[(&str, &str, &str)] = &[
     ("metrics", "metrics.k8s.io", "nodes"),
 ];
 
-/// Outcome of one `discovery::group` call, reduced to what the state decision needs.
-enum GroupLookup {
+/// One resource a group serves at one version. `list_mesh_apis` needs the kind and the scope as
+/// well as the plural that presence compares.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ServedResource {
+    pub(crate) plural: String,
+    pub(crate) kind: String,
+    pub(crate) namespaced: bool,
+}
+
+/// Outcome of one `discovery::group` call, reduced to what the state decisions need. Shared with
+/// `mesh.rs`, so "missing group = absent, any other error = unknown" is decided in one place.
+pub(crate) enum GroupLookup {
     Missing,
-    /// `(version, served plural names)`, preferred version first.
-    Served(Vec<(String, Vec<String>)>),
+    /// `(version, served resources)`, preferred version first.
+    Served(Vec<(String, Vec<ServedResource>)>),
     Failed(String),
 }
 
-fn lookup_from(r: Result<discovery::ApiGroup, KubeError>) -> GroupLookup {
+pub(crate) fn lookup_from(r: Result<discovery::ApiGroup, KubeError>) -> GroupLookup {
     match r {
         Ok(g) => {
             let preferred = g.preferred_version_or_latest().to_string();
@@ -45,12 +59,16 @@ fn lookup_from(r: Result<discovery::ApiGroup, KubeError>) -> GroupLookup {
                 versions
                     .into_iter()
                     .map(|v| {
-                        let plurals = g
+                        let resources = g
                             .versioned_resources(&v)
                             .into_iter()
-                            .map(|(ar, _)| ar.plural)
+                            .map(|(ar, caps)| ServedResource {
+                                plural: ar.plural,
+                                kind: ar.kind,
+                                namespaced: matches!(caps.scope, Scope::Namespaced),
+                            })
                             .collect();
-                        (v, plurals)
+                        (v, resources)
                     })
                     .collect(),
             )
@@ -65,7 +83,7 @@ fn presence_state(l: &GroupLookup, resource: &str) -> (&'static str, Option<Stri
     match l {
         GroupLookup::Missing => ("absent", None),
         GroupLookup::Failed(_) => ("unknown", None),
-        GroupLookup::Served(vs) => match vs.iter().find(|(_, rs)| rs.iter().any(|r| r == resource)) {
+        GroupLookup::Served(vs) => match vs.iter().find(|(_, rs)| rs.iter().any(|r| r.plural == resource)) {
             Some((v, _)) => ("installed", Some(v.clone())),
             None => ("absent", None),
         },
@@ -109,10 +127,14 @@ pub async fn list_api_presence(context: String) -> Result<Vec<ApiPresence>, Stri
 mod tests {
     use super::*;
 
+    fn sr(plural: &str) -> ServedResource {
+        ServedResource { plural: plural.into(), kind: plural.to_uppercase(), namespaced: true }
+    }
+
     fn served() -> GroupLookup {
         GroupLookup::Served(vec![
-            ("v1".into(), vec!["certificates".into()]),
-            ("v1beta1".into(), vec!["certificates".into(), "legacy".into()]),
+            ("v1".into(), vec![sr("certificates")]),
+            ("v1beta1".into(), vec![sr("certificates"), sr("legacy")]),
         ])
     }
 
