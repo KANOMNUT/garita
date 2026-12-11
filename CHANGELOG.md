@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-11
+
+### Added
+
+- **Pod-level resources in the Pod panel.** When a pod sets CPU or memory at the pod level (`spec.resources`, Kubernetes 1.34 and later), the Containers tab shows a **Pod-level resources** card above the first container, with CPU and memory bars against the pod's request and limit, and a sizing hint for the pod as a whole. A container that sets no value of its own for a resource the pod sets says **Uses the pod-level CPU** (or memory). While a pod sets pod-level resources, container bars show only the container's own values, and the Metrics tab's rows without metrics-server show the pod-level values.
+- **`https://` proxies.** A kubeconfig `proxy-url` may now use `https://`; proxy credentials in the URL are sent inside TLS. When the cluster sets a certificate authority, the proxy's certificate must be signed by it, and the "can't reach the cluster" message says so for an `https://` proxy. An `https://` proxy is refused on a cluster with `insecure-skip-tls-verify`.
+
+### Changed
+
+- **Kubernetes client update.** Garita now uses kube-rs 5.3 and the Kubernetes 1.37 API types (k8s-openapi 0.29). The YAML views, YAML Save, a Deployment rollback and a CronJob's manual run keep fields added in Kubernetes 1.32 to 1.37 instead of dropping them. Building from source needs Rust 1.95 or later.
+
+### Fixed
+
+- **Node capacity counts pod-level resources.** A pod-level CPU or memory request or limit replaces the sum of its containers for that resource, as the scheduler counts it, and a pod-level limit counts for **No limits**.
+- **An unparsable proxy variable no longer stops a cluster from connecting.** An `HTTP_PROXY` or `HTTPS_PROXY` environment variable that is not a valid URL is now ignored: Garita's own cluster connections take their proxy only from the kubeconfig `proxy-url`, as before. Helm and auth plugins still get the proxy variables unchanged.
+- **Kubeconfig files saved as UTF-16 are read.** A kubeconfig written as UTF-16 (for example by `>` in Windows PowerShell 5.1) no longer fails to load; a damaged UTF-16 file is refused with a message that says so.
+- **Sizing hint status lines are easier to read.** The "collecting" and "needs metrics-server" lines under a sizing hint use the secondary text colour, which meets WCAG AA contrast in both themes.
+
+### Security
+
+- **Connection errors carry no proxy credentials.** Every error from building a cluster connection passes through the same credential scrub as the app log.
+- **Kubeconfig parse errors quote none of the file.** A kubeconfig that fails to parse is reported by its first error line only (line, column and reason) in the cluster list, the Add dialog, the app log and the Journal. An error in a pasted kubeconfig no longer quotes the offending value, which could be a token.
+
 ## [2.4.1] - 2026-10-31
 
 ### Added
