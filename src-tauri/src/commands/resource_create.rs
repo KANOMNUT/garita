@@ -1,8 +1,26 @@
-use kube::{api::{ApiResource, DynamicObject, PostParams}, Api};
+use kube::{
+    api::{DynamicObject, GroupVersionKind, PostParams},
+    discovery::{self, Scope},
+    Api,
+};
 use serde_json;
 use serde_yaml;
 
-use super::utils::{client_for_context, kind_to_plural};
+use super::utils::client_for_context;
+
+/// The namespace a create POSTs into. Scope comes from discovery, not from the YAML:
+/// a cluster-scoped kind ignores a stray `metadata.namespace` (`None`); a namespaced kind needs
+/// one and there is no fallback to the context's namespace (`apply_file` has one, create keeps
+/// its explicit rule). `Err` is returned before anything is sent.
+fn create_namespace(namespaced: bool, namespace: &str) -> Result<Option<&str>, String> {
+    if !namespaced {
+        Ok(None)
+    } else if namespace.is_empty() {
+        Err("Missing required field: metadata.namespace".to_string())
+    } else {
+        Ok(Some(namespace))
+    }
+}
 
 #[tauri::command]
 pub async fn create_resource_from_yaml(
@@ -41,36 +59,27 @@ pub async fn create_resource_from_yaml(
         return Err("Missing required field: metadata.name".to_string());
     }
 
-    let (group, version) = if api_version.contains('/') {
-        let mut parts = api_version.splitn(2, '/');
-        let g = parts.next().unwrap_or("").to_string();
-        let v = parts.next().unwrap_or("").to_string();
-        (g, v)
-    } else {
-        ("".to_string(), api_version.clone())
+    let (group, version) = match api_version.split_once('/') {
+        Some((g, v)) => (g.to_string(), v.to_string()),
+        None => (String::new(), api_version.clone()),
     };
 
-    let plural = kind_to_plural(&kind);
-
-    let ar = ApiResource {
-        group,
-        version,
-        api_version: api_version.clone(),
-        kind: kind.clone(),
-        plural,
-    };
+    let obj: DynamicObject = serde_json::from_value(value.clone())
+        .map_err(|e| format!("Invalid resource: {}", e))?;
 
     let client = client_for_context(&context)
         .await
         .map_err(|e| format!("Failed to connect: {}", e))?;
 
-    let obj: DynamicObject = serde_json::from_value(value.clone())
-        .map_err(|e| format!("Invalid resource: {}", e))?;
+    // Plural and scope come from discovery: a suffix rule is wrong for irregular plurals
+    // (`ServiceEntry`, `AuthorizationPolicy`, ...), and `metadata.namespace` says nothing about scope.
+    let (ar, caps) = discovery::pinned_kind(&client, &GroupVersionKind::gvk(&group, &version, &kind))
+        .await
+        .map_err(|e| format!("Failed to discover {} {}: {}", api_version, kind, e))?;
 
-    let api = if namespace.is_empty() {
-        Api::<DynamicObject>::all_with(client, &ar)
-    } else {
-        Api::<DynamicObject>::namespaced_with(client, &namespace, &ar)
+    let (api, log_ns) = match create_namespace(matches!(caps.scope, Scope::Namespaced), &namespace)? {
+        Some(ns) => (Api::<DynamicObject>::namespaced_with(client, ns, &ar), ns),
+        None => (Api::<DynamicObject>::all_with(client, &ar), ""),
     };
 
     let pp = PostParams { dry_run, ..Default::default() };
@@ -80,7 +89,7 @@ pub async fn create_resource_from_yaml(
         .map(|_| ())
         .map_err(|e| format!("Failed to create: {}", e));
     if !dry_run {
-        crate::app_log::log_write(&context, "create", &kind, &namespace, &name, Some(&value), &created);
+        crate::app_log::log_write(&context, "create", &kind, log_ns, &name, Some(&value), &created);
     }
     created?;
 
@@ -88,5 +97,29 @@ pub async fn create_resource_from_yaml(
         Ok(format!("{}/{} would be created (dry run)", kind, name))
     } else {
         Ok(format!("{}/{} created", kind, name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::create_namespace;
+
+    #[test]
+    fn namespaced_kind_uses_its_namespace() {
+        assert_eq!(create_namespace(true, "team-a"), Ok(Some("team-a")));
+    }
+
+    #[test]
+    fn namespaced_kind_without_a_namespace_is_refused() {
+        assert_eq!(
+            create_namespace(true, ""),
+            Err("Missing required field: metadata.namespace".to_string())
+        );
+    }
+
+    #[test]
+    fn cluster_scoped_kind_ignores_a_stray_namespace() {
+        assert_eq!(create_namespace(false, "team-a"), Ok(None));
+        assert_eq!(create_namespace(false, ""), Ok(None));
     }
 }

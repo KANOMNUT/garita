@@ -30,6 +30,8 @@ Section names are grep targets (`CLAUDE.md`, Detailed docs).
 
 `ResourceCreator.tsx` (⌘N) calls `create_resource_from_yaml` (`resource_create.rs`), shows the result inline, auto-closes 2 s after success.
 
+**Plural and scope come from discovery (v2.5.0).** `create_resource_from_yaml` parses the YAML first (errors before it connects), then connects and calls `discovery::pinned_kind` once for the `ApiResource` and the scope; a discovery failure is `Failed to discover <apiVersion> <kind>: …` (the `apply_file.rs` text). `kind_to_plural` is deleted, so New on a custom resource list and a pasted YAML create now save at the right plural for irregular kinds (`ServiceEntry`, `AuthorizationPolicy`). The scope comes from `ApiCapabilities`, not from the YAML: a cluster-scoped kind uses `Api::all_with` and **ignores** a `metadata.namespace` in the body (the Journal logs `""`); a namespaced kind uses `Api::namespaced_with(metadata.namespace)`, and an empty `metadata.namespace` is `Missing required field: metadata.namespace` before anything is sent. There is no fallback to the context's namespace here (`apply_file.rs` has one; create keeps its explicit rule). A missing `apiVersion` still defaults to `v1`. Both changed cases failed at the server before. `live::create` proves the three cases on a real API server (dry run only).
+
 ## Universal Delete Button (v0.9.3)
 
 - Backend: one `delete_resource` in `pods.rs`, matching `resource_type` to a typed `Api` or `DynamicObject`. Unsupported kinds: `Err("delete_resource: unsupported resource type '<k>'")`.
