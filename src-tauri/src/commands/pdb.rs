@@ -61,9 +61,9 @@ pub async fn list_pdbs(context: String, namespace: String) -> Result<Vec<PdbRow>
                 .and_then(|s| s.max_unavailable.as_ref())
                 .map(intorstring_to_string)
                 .unwrap_or_else(|| "\u{2014}".to_string());
-            let desired_healthy = status.map(|s| s.desired_healthy).unwrap_or(0);
-            let current_healthy = status.map(|s| s.current_healthy).unwrap_or(0);
-            let disruptions_allowed = status.map(|s| s.disruptions_allowed).unwrap_or(0);
+            let desired_healthy = status.and_then(|s| s.desired_healthy).unwrap_or(0);
+            let current_healthy = status.and_then(|s| s.current_healthy).unwrap_or(0);
+            let disruptions_allowed = status.and_then(|s| s.disruptions_allowed).unwrap_or(0);
             let (match_labels, has_match_expressions) =
                 selector_parts(spec.and_then(|s| s.selector.as_ref()));
             PdbRow {

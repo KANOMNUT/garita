@@ -189,7 +189,7 @@ Plugins are found on the shell `PATH` and in common install locations (Homebrew,
 
 | Tool | Version |
 |---|---|
-| Rust (stable, via [rustup](https://rustup.rs)) | >= 1.90 |
+| Rust (stable, via [rustup](https://rustup.rs)) | >= 1.95 |
 | Node.js (npm >= 9) | >= 22.6 |
 | tauri-cli | `cargo install tauri-cli --version "^2.0"` |
 

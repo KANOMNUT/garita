@@ -110,6 +110,9 @@ function ClusterAccessBanner({
             Couldn't reach {contextName} through {p ? <>proxy <span className="mono break-all">{p.host}{p.port && `:${p.port}`}</span></> : "the proxy"}.
           </p>
           <p className="wrap-break-word">Check the proxy-url in your kubeconfig and your network.</p>
+          {/^https:\/\//i.test(proxy ?? "") && (
+            <p className="wrap-break-word">For an https proxy, its certificate must be signed by this cluster's certificate-authority when the cluster sets one.</p>
+          )}
           <p className="mono wrap-break-word">{message}</p>
         </div>
       ) : (
@@ -991,6 +994,8 @@ function AppInner() {
                 podsList={pods}
                 containerCpuHistory={containerCpuHistory}
                 containerMemHistory={containerMemHistory}
+                podCpuHistory={podCpuHistory}
+                podMemHistory={podMemHistory}
                 onOpenProblems={() => openHealth("problems")}
                 problemsVisible={mainView === "resources"}
                 onOpenMap={openNetpol}

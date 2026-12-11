@@ -22,7 +22,7 @@ import { HISTORY_DOWN, RANGE_IDS, RANGE_LABEL, readStoredRange, storeRange } fro
 import { isForbidden, requestObservabilityDialog } from "../utils/observability";
 import { ConstraintsSection } from "./ConstraintsSection";
 import { WhoCanReachSection } from "./WhoCanReachSection";
-import { containerKey, p95Hints } from "../utils/rightSizing";
+import { containerKey, p95Hints, podKey, podLevelUse, podLevelUseText } from "../utils/rightSizing";
 import { useClusterIdentity } from "../utils/clusterIdentity";
 import { disabledAttrs, pickDisabledReason, READ_ONLY_BLOCKS_SHELL } from "../utils/guardrails";
 import { deletePodsEquiv, restartPodEquiv } from "../utils/kubectlEquiv";
@@ -304,19 +304,26 @@ function MetricsTab({ pod, podMetrics, isLoading, error, context }: {
         <div className="text-[11px] text-warn px-2 py-1.5 rounded-sm bg-warn/10 ring-1 ring-warn/20">
           Metrics server isn&apos;t available. Showing resource requests.
         </div>
-        {[
-          { label: "CPU (millicores)", unit: "m",  color: "bg-metric-cpu", value: pod.cpu_m ?? 0,  limit: pod.cpu_lim },
-          { label: "Memory (MiB)",     unit: "Mi", color: "bg-metric-mem", value: pod.mem_mi ?? 0, limit: pod.mem_lim },
-        ].map((m) => {
+        {(pod.pod_resources
+          // pod.cpu_m / cpu_lim / mem_mi / mem_lim are the first container's values: with pod-level resources show those instead.
+          ? [
+            { label: "CPU (millicores), pod level", unit: "m",  color: "bg-metric-cpu", value: pod.pod_resources.cpu_request_m ?? null,  limit: pod.pod_resources.cpu_limit_m ?? undefined },
+            { label: "Memory (MiB), pod level",     unit: "Mi", color: "bg-metric-mem", value: pod.pod_resources.mem_request_mi ?? null, limit: pod.pod_resources.mem_limit_mi ?? undefined },
+          ]
+          : [
+            { label: "CPU (millicores)", unit: "m",  color: "bg-metric-cpu", value: pod.cpu_m ?? 0,  limit: pod.cpu_lim },
+            { label: "Memory (MiB)",     unit: "Mi", color: "bg-metric-mem", value: pod.mem_mi ?? 0, limit: pod.mem_lim },
+          ]
+        ).map((m) => {
           // The value is the request, so it is drawn against the limit only. No limit means the number alone, never an invented one.
           const den = barDenominator(m.limit, m.value, "request");
           return (
             <div key={m.label} className="rounded-xl bg-card/70 ring-1 ring-edge hairline p-3">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-[11.5px] text-mute">{m.label}</span>
-                <span className="mono text-[11px] text-ink">{m.value}{m.unit} request · {den != null ? `${den}${m.unit} limit` : "no limit"}</span>
+                <span className="mono text-[11px] text-ink">{m.value != null ? `${m.value}${m.unit} request` : "no request"} · {den != null ? `${den}${m.unit} limit` : "no limit"}</span>
               </div>
-              {den != null && <Bar value={m.value} limit={den} color={m.color} label={`${Math.round((m.value / den) * 100)}%`} />}
+              {den != null && m.value != null && <Bar value={m.value} limit={den} color={m.color} label={`${Math.round((m.value / den) * 100)}%`} />}
             </div>
           );
         })}
@@ -342,16 +349,16 @@ function MetricsTab({ pod, podMetrics, isLoading, error, context }: {
             <DualZoneBar
               label="CPU"
               usageM={c.cpu_millicores}
-              requestM={containerSpec?.cpu_request_m ?? pod.cpu_m}
-              limitM={containerSpec?.cpu_limit_m ?? pod.cpu_lim}
+              requestM={containerSpec?.cpu_request_m ?? (pod.pod_resources ? undefined : pod.cpu_m)}
+              limitM={containerSpec?.cpu_limit_m ?? (pod.pod_resources ? undefined : pod.cpu_lim)}
               unitSuffix="m"
             />
             {chart(cpuQ, "CPU", c.name)}
             <DualZoneBar
               label="Memory"
               usageM={c.memory_mib}
-              requestM={containerSpec?.mem_request_mi ?? pod.mem_mi}
-              limitM={containerSpec?.mem_limit_mi ?? pod.mem_lim}
+              requestM={containerSpec?.mem_request_mi ?? (pod.pod_resources ? undefined : pod.mem_mi)}
+              limitM={containerSpec?.mem_limit_mi ?? (pod.pod_resources ? undefined : pod.mem_lim)}
               unitSuffix="Mi"
             />
             {chart(memQ, "Memory", c.name)}
@@ -533,11 +540,14 @@ interface DetailPanelProps {
   /** Per-container usage rings keyed "namespace/pod/container" (right-sizing hints, #13). */
   containerCpuHistory?: Map<string, number[]>;
   containerMemHistory?: Map<string, number[]>;
+  /** Per-pod usage rings keyed "namespace/pod" (pod-level resources hints, v2.4.2). The App's rings, not a second `usePodMetricsHistory`. */
+  podCpuHistory?: Map<string, number[]>;
+  podMemHistory?: Map<string, number[]>;
   /** "Show on map" in "Who can reach this pod (approximation)": Map page, Network policies mode, this pod's group. */
   onOpenMap?: (namespace: string, podName: string) => void;
 }
 
-export function DetailPanel({ pod, context, onClose, onNavigate, podsList, onOpenProblems, problemsVisible = true, containerCpuHistory, containerMemHistory, onOpenMap }: DetailPanelProps) {
+export function DetailPanel({ pod, context, onClose, onNavigate, podsList, onOpenProblems, problemsVisible = true, containerCpuHistory, containerMemHistory, podCpuHistory, podMemHistory, onOpenMap }: DetailPanelProps) {
   const identity = useClusterIdentity(context);
   const metricsAbsent = useApiPresence(context).data?.find((p) => p.key === "metrics")?.state === "absent";
   const explain = useExplain(context, "pods", pod.namespace, pod.name, problemsVisible);
@@ -882,6 +892,28 @@ export function DetailPanel({ pod, context, onClose, onNavigate, podsList, onOpe
 
         {tab === "Containers" && (
           <div className="p-4 flex flex-col gap-2.5">
+            {pod.pod_resources && (
+              <div className="rounded-xl bg-card/70 ring-1 ring-edge hairline p-3">
+                <div className="text-[10.5px] uppercase tracking-wider text-mute font-semibold mb-3">Pod-level resources</div>
+                {(() => {
+                  // Usage = the sum over the containers `get_pod_metrics` reports; request and limit = spec.resources.
+                  const sum = (k: "cpu_millicores" | "memory_mib") => podMetrics?.containers.length ? podMetrics.containers.reduce((a, m) => a + m[k], 0) : null;
+                  return (
+                    <>
+                      <DualZoneBar label="CPU" usageM={sum("cpu_millicores")} requestM={pod.pod_resources.cpu_request_m} limitM={pod.pod_resources.cpu_limit_m} unitSuffix="m" />
+                      <DualZoneBar label="Memory" usageM={sum("memory_mib")} requestM={pod.pod_resources.mem_request_mi} limitM={pod.pod_resources.mem_limit_mi} unitSuffix="Mi" />
+                    </>
+                  );
+                })()}
+                <SizingHint
+                  container={pod.pod_resources}
+                  scope="pod"
+                  cpu={podCpuHistory?.get(podKey(pod.namespace, pod.name))}
+                  mem={podMemHistory?.get(podKey(pod.namespace, pod.name))}
+                  metricsAbsent={metricsAbsent}
+                />
+              </div>
+            )}
             {containers.map((c, i) => {
               // containers_status prefixes init container names with "init:" —
               // bridge the prefix so init containers resolve their restart history.
@@ -936,22 +968,27 @@ export function DetailPanel({ pod, context, onClose, onNavigate, podsList, onOpe
                   <div className="mt-3 flex flex-col gap-1">
                     {(() => {
                       const containerMetric = podMetrics?.containers.find(m => m.name === c.name);
+                      // pod.cpu_m / mem_mi / cpu_lim / mem_lim are the FIRST container's values. With pod-level resources a
+                      // container's bars show only its own values; the line below says what it takes from the pod level.
+                      const fb = !pod.pod_resources;
+                      const useLine = c.is_debug ? null : podLevelUseText(podLevelUse(c, pod.pod_resources));
                       return (
                         <>
                           <DualZoneBar
                             label="CPU"
                             usageM={containerMetric?.cpu_millicores ?? null}
-                            requestM={c.cpu_request_m ?? pod.cpu_m}
-                            limitM={c.cpu_limit_m ?? pod.cpu_lim}
+                            requestM={c.cpu_request_m ?? (fb ? pod.cpu_m : undefined)}
+                            limitM={c.cpu_limit_m ?? (fb ? pod.cpu_lim : undefined)}
                             unitSuffix="m"
                           />
                           <DualZoneBar
                             label="Memory"
                             usageM={containerMetric?.memory_mib ?? null}
-                            requestM={c.mem_request_mi ?? pod.mem_mi}
-                            limitM={c.mem_limit_mi ?? pod.mem_lim}
+                            requestM={c.mem_request_mi ?? (fb ? pod.mem_mi : undefined)}
+                            limitM={c.mem_limit_mi ?? (fb ? pod.mem_lim : undefined)}
                             unitSuffix="Mi"
                           />
+                          {useLine && <p className="text-[11px] text-mute">{useLine}</p>}
                         </>
                       );
                     })()}

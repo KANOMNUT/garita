@@ -205,10 +205,25 @@ fn key_value_span(chars: &[char], i: usize, key: &str) -> Option<(usize, usize)>
     }
 }
 
+/// A serde-saphyr parse error prints, under `{}`, a multi-line source snippet: a line
+/// `--> <input>:6:11` (indented by the width of the line-number gutter) and the lines of the file
+/// around the error. They can hold values no key rule knows (an exec `env` `value:` line, a
+/// camelCase `clientKeyData`, a cropped key-less fragment), so the whole message is cut to its first
+/// line (line, column and reason) whenever a later line starts with `--> `.
+fn cut_parse_snippet(input: &str) -> &str {
+    if input.lines().skip(1).any(|l| l.trim_start().starts_with("--> ")) {
+        input.lines().next().unwrap_or("")
+    } else {
+        input
+    }
+}
+
 /// Replace credentials in a log message with `<redacted>`: the token after `Bearer `, JWT-shaped
 /// tokens, and the value after the sensitive keys in the forms `key: v`, `key=v`, `"key":"v"`
-/// and `--key=v`. Pure and char-based, so multi-byte text can never be split.
+/// and `--key=v`. A serde-saphyr parse error is cut to its first line first (`cut_parse_snippet`).
+/// Pure and char-based, so multi-byte text can never be split.
 pub fn scrub(input: &str) -> String {
+    let input = cut_parse_snippet(input);
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
@@ -495,6 +510,19 @@ pub fn log_dir() -> Option<PathBuf> {
     LOGGER.get().map(|l| l.dir.clone())
 }
 
+/// Test-only: point the logger (and so the journal, which lives beside it) at `dir`, at debug
+/// level, so a live test can read what the app would have written. The first call wins.
+#[cfg(test)]
+pub(crate) fn init_for_test(dir: &Path) {
+    let _ = LOGGER.set(Logger {
+        dir: dir.to_path_buf(),
+        file: dir.join(LOG_FILE_NAME),
+        config_file: dir.join(CONFIG_FILE_NAME),
+        level: AtomicU8::new(Level::Debug as u8),
+        io: Mutex::new(()),
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -536,6 +564,21 @@ mod tests {
         assert_eq!(scrub(r#"{"password": "p w d"}"#), r#"{"password": "<redacted>"}"#);
         assert_eq!(scrub("kubelogin --token=abc123 --server x"), "kubelogin --token=<redacted> --server x");
         assert_eq!(scrub("--password=hunter2"), "--password=<redacted>");
+    }
+
+    /// A serde-saphyr snippet is cut to its first line, whatever the fragment holds: a key-less
+    /// cropped value, a camelCase key `scrub` has no rule for, an exec env `value:` line.
+    #[test]
+    fn scrub_cuts_a_parse_snippet_to_its_first_line() {
+        let msg = "failed to parse kubeconfig YAML: error: line 9 column 13: expected string scalar\n \
+                   --> <input>:9:13\n  |\n7 |       clientKeyData: LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBL\n8 |     - value: s3cr3t-env\n9 |     server: [\n  |             ^ expected string scalar";
+        assert_eq!(scrub(msg), "failed to parse kubeconfig YAML: error: line 9 column 13: expected string scalar");
+        // Gutter width changes the marker's indent, not the rule.
+        let wide = "bad\n  --> <input>:12:1\n  |\n12 | LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBL";
+        assert_eq!(scrub(wide), "bad");
+        // Multi-line text without the marker line is untouched.
+        assert_eq!(scrub("line one\nline two"), "line one\nline two");
+        assert_eq!(scrub("a\nb --> c"), "a\nb --> c");
     }
 
     #[test]

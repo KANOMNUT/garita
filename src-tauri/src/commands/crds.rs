@@ -9,7 +9,7 @@ use super::argocd::operation_message_display;
 use super::extras::ResourceCondition;
 use super::pods::{self, is_dns1123_label, NeatYaml, ReplaceTarget, YamlSavePreview};
 use super::resource_edit::{api_resource_for, require_namespace};
-use super::utils::{age_from_timestamp, client_for_context};
+use super::utils::{age_from_timestamp, client_for_context, to_chrono};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct CRD {
@@ -321,7 +321,7 @@ fn cr_detail(obj: &DynamicObject, ar: &ApiResource) -> CustomResourceDetail {
         None => (ar.api_version.clone(), ar.kind.clone()),
     };
     let rfc3339 = |t: &k8s_openapi::apimachinery::pkg::apis::meta::v1::Time| {
-        t.0.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        to_chrono(&t.0).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
     };
     let phase = ["phase", "state"]
         .iter()

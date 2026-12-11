@@ -78,7 +78,7 @@ pub async fn get_resource_graph(
                 .map(|rs| {
                     let rs_uid = rs.metadata.uid.as_deref().unwrap_or("").to_string();
                     let rs_name = rs.metadata.name.clone().unwrap_or_default();
-                    let desired = rs.spec.as_ref().and_then(|s| s.replicas).unwrap_or(0);
+                    let desired = rs.spec.replicas.unwrap_or(0);
                     let ready = rs
                         .status
                         .as_ref()

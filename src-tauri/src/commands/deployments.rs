@@ -25,12 +25,11 @@ pub async fn list_deployments(context: String, namespace: String) -> Result<Vec<
     let list = api.list(&ListParams::default()).await
         .map_err(|e| format!("Failed to list deployments: {}", e))?;
     Ok(list.items.into_iter().map(|d| {
-        let desired = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
+        let desired = d.spec.replicas.unwrap_or(1);
         let ready = d.status.as_ref().and_then(|s| s.ready_replicas).unwrap_or(0);
         let up_to_date = d.status.as_ref().and_then(|s| s.updated_replicas).unwrap_or(0);
         let available = d.status.as_ref().and_then(|s| s.available_replicas).unwrap_or(0);
-        let image = d.spec.as_ref()
-            .and_then(|sp| sp.template.spec.as_ref())
+        let image = d.spec.template.spec.as_ref()
             .and_then(|spec| spec.containers.first())
             .and_then(|c| c.image.as_deref())
             .unwrap_or("—")
@@ -43,7 +42,7 @@ pub async fn list_deployments(context: String, namespace: String) -> Result<Vec<
             available,
             age: age_from_timestamp(d.metadata.creation_timestamp.as_ref().map(|t| &t.0)),
             image,
-            pod_template: d.spec.as_ref().map(|sp| build_pod_template(Some(&sp.template))).flatten(),
+            pod_template: build_pod_template(Some(&d.spec.template)),
         }
     }).collect())
 }

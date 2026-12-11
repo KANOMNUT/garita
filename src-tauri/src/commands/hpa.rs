@@ -28,7 +28,7 @@ pub async fn list_hpas(context: String, namespace: String) -> Result<Vec<HPA>, S
     let list = api.list(&ListParams::default()).await
         .map_err(|e| format!("Failed to list HPAs: {}", e))?;
     Ok(list.items.into_iter().map(|h| {
-        let spec = h.spec.as_ref();
+        let spec = Some(&h.spec);
         let status = h.status.as_ref();
         let reference = spec.map(|s| format!("{}/{}", s.scale_target_ref.kind, s.scale_target_ref.name))
             .unwrap_or_default();

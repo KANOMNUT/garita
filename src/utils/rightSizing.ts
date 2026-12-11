@@ -62,9 +62,11 @@ export type SizingResult =
   | { state: "collecting"; samples: number }
   | { state: "ready"; hints: SizingHint[] };
 
-type Own = Pick<Container, "cpu_request_m" | "mem_request_mi" | "cpu_limit_m" | "mem_limit_mi">;
+/** A container's own request and limit, or the pod-level `PodResources` (the same four names). */
+export type Own = Pick<Container, "cpu_request_m" | "mem_request_mi" | "cpu_limit_m" | "mem_limit_mi">;
 
-const positive = (n: number | undefined): n is number => n !== undefined && n > 0;
+// `!= null`: Rust sends an unset Option as null, the Container fields are typed undefined.
+const positive = (n: number | null | undefined): n is number => n != null && n > 0;
 
 function hintsFor(
   resource: SizingHint["resource"], samples: number[], request: number | undefined, limit: number | undefined,
@@ -94,10 +96,40 @@ export function sizingHints(c: Own, cpu: number[] | undefined, mem: number[] | u
   };
 }
 
-/** The sentence for one hint, without the "Hint" label or the tail. "Last N samples", never minutes. */
-export function hintText(h: SizingHint): string {
+/**
+ * The resources a container takes from the pod level: pod-level cpu / memory is set (request or limit)
+ * and the container has no own request or limit for it. Drives the "Uses the pod-level …" line.
+ */
+export function podLevelUse(c: Own, pr: Own | null | undefined): ("cpu" | "memory")[] {
+  if (!pr) return [];
+  const set = (a: number | null | undefined, b: number | null | undefined) => a != null || b != null;
+  return [
+    ...(set(pr.cpu_request_m, pr.cpu_limit_m) && !set(c.cpu_request_m, c.cpu_limit_m) ? ["cpu" as const] : []),
+    ...(set(pr.mem_request_mi, pr.mem_limit_mi) && !set(c.mem_request_mi, c.mem_limit_mi) ? ["memory" as const] : []),
+  ];
+}
+
+/** The card line for `podLevelUse`; null when the container takes nothing from the pod level. */
+export function podLevelUseText(use: ("cpu" | "memory")[]): string | null {
+  if (!use.length) return null;
+  return `Uses the pod-level ${use.length === 2 ? "CPU and memory" : use[0] === "cpu" ? "CPU" : "memory"}.`;
+}
+
+/**
+ * The sentence for one hint, without the "Hint" label or the tail. "Last N samples", never minutes.
+ * `scope: "pod"` (v2.4.2) is for hints over the pod's usage against its pod-level request and limit; it is
+ * never a 24 h percentile.
+ */
+export function hintText(h: SizingHint, scope: "container" | "pod" = "container"): string {
   const unit = h.resource === "cpu" ? "m" : "Mi";
   const name = h.resource === "cpu" ? "CPU" : "Memory";
+  if (scope === "pod") {
+    const pod = `Pod ${h.resource === "cpu" ? "CPU" : "memory"}`;
+    if (h.kind === "undersized") {
+      return `${pod} reached ${Math.round((h.observedMax / h.reference) * 100)}% of the pod-level limit (${h.observedMax}${unit} of ${h.reference}${unit}) in the last ${h.samples} samples.${h.resource === "cpu" ? " It may be throttled." : ""}`;
+    }
+    return `${pod} stayed under ${Math.round(RIGHT_SIZING.oversizedOfRequest * 100)}% of the pod-level request (peak ${h.observedMax}${unit}, request ${h.reference}${unit}) across the last ${h.samples} samples. The pod-level request may be larger than needed.`;
+  }
   if (h.p95) {
     const v = Math.round(h.observedMax);
     if (h.kind === "undersized") {

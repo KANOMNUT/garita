@@ -21,14 +21,16 @@ Section names are grep targets (`CLAUDE.md`, Detailed docs).
 - macOS and Linux may run `scripts/live/run.sh` directly.
 - Needs `docker` (daemon running), `kind`, `kubectl`, `helm`, and `cargo` on `PATH`. Windows: Docker Desktop's CLI is often not on `PATH`; `run.sh` adds `%LOCALAPPDATA%\Programs\DockerDesktop\resources\bin` when `docker` is missing.
 - It refuses to start if a kind cluster named `garita-live` already exists (it would not be its own).
-- Flow: `kind create` (own `--kubeconfig`); squid (config inline in `run.sh`, `SQCONF`) and a SOCKS5 server on the `kind` Docker network (images pinned by digest, published on `127.0.0.1`); one combined kubeconfig; `cargo test --lib --no-run`; `cargo test --lib --offline live -- --ignored --test-threads=1 --nocapture`; a check that squid logged a `CONNECT`; teardown of containers, cluster and temp dir.
-- Only the final test line gets `HTTP_PROXY`/`HTTPS_PROXY=http://127.0.0.1:9` and `NO_PROXY=127.0.0.1,localhost`. `kind create` and the build never get them (kind copies proxy env into the nodes; cargo would route its fetches through the dead proxy).
+- Flow: `kind create` (own `--kubeconfig`); squid (config inline in `run.sh`, `SQCONF`), a SOCKS5 server, a TLS squid (`garita-live-squid-tls`, `https_port`, certificate signed with the kind cluster's own CA) and a Basic-auth squid (`garita-live-squid-auth`) on the `kind` Docker network (images pinned by digest, published on `127.0.0.1`); one combined kubeconfig; `cargo test --lib --no-run`; `cargo test --lib --offline live -- --ignored --test-threads=1 --nocapture`; a check that squid and the TLS squid each logged a `CONNECT`; teardown of containers, cluster and temp dir.
+- Only the two final test lines get a dead proxy environment. `kind create` and the build never get it (kind copies proxy env into the nodes; cargo would route its fetches through the dead proxy).
+  - Line 1, the whole `live` suite: `HTTP_PROXY`/`HTTPS_PROXY=http://127.0.0.1:9`, `NO_PROXY=127.0.0.1,localhost`. Every variable parses, so this keeps the normal kube-loader path under test, with the environment proving that Garita ignores it.
+  - Line 2, `live::proxy::through_http_proxy` only: `HTTPS_PROXY='http://127.0.0.1:9 junk'` and `NO_PROXY='127.0.0.1,localhost,<local>,'`, neither of which kube 5.3's loader can parse. The base context has no `proxy-url`, so `Ns::create` makes kube read `HTTPS_PROXY` and fail with `ParseProxyUrl`; the `-http` context has a `proxy-url`, so kube reads `NO_PROXY` and fails with `ParseNoProxy`. The test passing proves `build_config` (`utils.rs`) rebuilt both without the loader, and that the `-http` call still went through squid (a direct call cannot resolve the kind-internal name). It stays a separate line because poisoning line 1 would push every proxied context through the fallback and lose live coverage of the normal path.
 
 | Env var | Effect |
 |---|---|
 | `GARITA_LIVE_CONTEXT` | The context under test. Unset: every live test returns early. `run.sh` sets `kind-garita-live`. |
 | `GARITA_LIVE_ALLOW_ANY=1` | Lifts the context-name gate (below). Never set by `run.sh`. |
-| `GARITA_LIVE_KEEP=1` | `run.sh` leaves the cluster, `garita-live-squid`, `garita-live-socks` and the temp dir; delete them by hand (`kind delete cluster --name garita-live`). For debugging. |
+| `GARITA_LIVE_KEEP=1` | `run.sh` leaves the cluster, `garita-live-squid`, `garita-live-socks`, `garita-live-squid-tls`, `garita-live-squid-auth` and the temp dir; delete them by hand (`kind delete cluster --name garita-live`). For debugging. |
 | `GARITA_LIVE_SLOW=1` | `problems_fire_on_fixtures` also waits for `pvc-pending`, which fires only after 5 minutes. |
 
 ## Safety (T51-6)
@@ -49,8 +51,11 @@ The proxied contexts use the internal server name `https://garita-live-control-p
 - `-http` (squid), `-socks5`.
 - `-userinfo`: http proxy-url with userinfo built at runtime (squid without auth ignores it).
 - `-deadproxy`: `127.0.0.1:9`, nothing listens.
+- `-https` (v2.4.2): the TLS squid. kube 5.3 checks an https proxy's certificate against the cluster's CA only (no system roots), so `run.sh` signs the proxy certificate with the kind cluster's CA, whose key it reads from the control-plane node. `through_https_proxy` passing shows the cluster CA validated it.
+- `-badcreds`: the Basic-auth squid with a wrong placeholder password; `bad_credentials_never_leak` asserts the password is absent from the command errors, `check_cluster_access`, `list_contexts`, the app log and the Journal (the test points the logger at a temp dir with `app_log::init_for_test`).
+- `-goodcreds`: the same proxy with the right placeholder password, the positive control for `-badcreds`. Both URLs are built at runtime.
 
-No test stops a proxy container. Squid allows `CONNECT` to port 6443 only and keeps its access log, which `run.sh` greps at the end.
+No test stops a proxy container. Squid allows `CONNECT` to port 6443 only and keeps its access log, which `run.sh` greps at the end (both the plain and the TLS squid must have logged a `CONNECT`).
 
 ## What it cannot cover
 

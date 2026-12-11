@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::certmanager::certificate_api_resource;
 use super::tls_cert::parse_pem_bundle;
-use super::utils::{age_from_timestamp, client_for_context, namespaced_or_all};
+use super::utils::{age_from_timestamp, client_for_context, namespaced_or_all, to_chrono};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ProblemEvidence {
@@ -120,13 +120,15 @@ struct Cond {
 }
 
 /// `Option<&Vec<XCondition>>` (any k8s-openapi condition type with these four fields) to `Vec<Cond>`.
+/// `type` and `status` are `String` on some types and `Option<String>` on the apps ones;
+/// `Option::<String>::from` takes both.
 macro_rules! conds {
     ($v:expr) => {
         $v.into_iter()
             .flatten()
             .map(|c| Cond {
-                type_: c.type_.clone(),
-                status: c.status.clone(),
+                type_: Option::<String>::from(c.type_.clone()).unwrap_or_default(),
+                status: Option::<String>::from(c.status.clone()).unwrap_or_default(),
                 reason: c.reason.clone().unwrap_or_default(),
                 message: c.message.clone().unwrap_or_default(),
             })
@@ -138,7 +140,7 @@ fn cond_evidence(path: &str, c: &Cond) -> ProblemEvidence {
     field(path, &format!("{}: {}", c.reason, c.message))
 }
 
-pub(crate) fn event_time(e: &K8sEvent) -> Option<DateTime<Utc>> {
+pub(crate) fn event_time(e: &K8sEvent) -> Option<k8s_openapi::jiff::Timestamp> {
     e.last_timestamp
         .as_ref()
         .map(|t| t.0)
@@ -330,19 +332,19 @@ fn workloads(s: &Sources) -> Vec<Finding> {
     let mut out = Vec::new();
     for d in s.deploys.iter().flatten() {
         let (ns, name) = ns_name(&d.metadata);
-        let desired = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
+        let desired = d.spec.replicas.unwrap_or(1);
         let ready = d.status.as_ref().and_then(|s| s.ready_replicas).unwrap_or(0);
         let conds = conds!(d.status.as_ref().and_then(|s| s.conditions.as_ref()));
         out.extend(workload_unavailable("deploy", (&ns, &name), desired, ready, &conds));
-        out.extend(missing_probes("deploy", (&ns, &name), d.spec.as_ref().and_then(|s| s.replicas), d.spec.as_ref().and_then(|s| s.template.spec.as_ref())));
+        out.extend(missing_probes("deploy", (&ns, &name), d.spec.replicas, d.spec.template.spec.as_ref()));
     }
     for d in s.stss.iter().flatten() {
         let (ns, name) = ns_name(&d.metadata);
-        let desired = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
+        let desired = d.spec.replicas.unwrap_or(1);
         let ready = d.status.as_ref().and_then(|s| s.ready_replicas).unwrap_or(0);
         let conds = conds!(d.status.as_ref().and_then(|s| s.conditions.as_ref()));
         out.extend(workload_unavailable("sts", (&ns, &name), desired, ready, &conds));
-        out.extend(missing_probes("sts", (&ns, &name), d.spec.as_ref().and_then(|s| s.replicas), d.spec.as_ref().and_then(|s| s.template.spec.as_ref())));
+        out.extend(missing_probes("sts", (&ns, &name), d.spec.replicas, d.spec.template.spec.as_ref()));
     }
     for d in s.dss.iter().flatten() {
         let (ns, name) = ns_name(&d.metadata);
@@ -378,7 +380,7 @@ fn service_no_endpoints(svc: &Service, slices: &[EndpointSlice]) -> Option<Findi
         .collect();
     // A nil `ready` condition means ready (EndpointSlice API contract).
     let any_ready = mine.iter().any(|s| {
-        s.endpoints.iter().any(|e| {
+        s.endpoints.iter().flatten().any(|e| {
             !e.addresses.is_empty() && e.conditions.as_ref().and_then(|c| c.ready) != Some(false)
         })
     });
@@ -396,7 +398,7 @@ fn pvc_pending(pvc: &PersistentVolumeClaim, events: &[K8sEvent], now: DateTime<U
     if pvc.status.as_ref().and_then(|s| s.phase.as_deref()) != Some("Pending") {
         return None;
     }
-    let created = pvc.metadata.creation_timestamp.as_ref()?.0;
+    let created = to_chrono(&pvc.metadata.creation_timestamp.as_ref()?.0);
     if now.signed_duration_since(created) <= chrono::Duration::minutes(5) {
         return None;
     }
@@ -855,12 +857,12 @@ mod tests {
 
     #[test]
     fn forbidden_source_is_skipped_and_its_rules_do_not_run() {
-        let forbidden = kube::Error::Api(kube::core::ErrorResponse {
-            status: "Failure".into(),
+        let forbidden = kube::Error::Api(Box::new(kube::core::Status {
             message: "pods is forbidden".into(),
             reason: "Forbidden".into(),
             code: 403,
-        });
+            ..Default::default()
+        }));
         let mut skipped = Vec::new();
         let pods: Option<Vec<K8sPod>> = take(Err(forbidden), "pods", false, &mut skipped);
         assert!(pods.is_none());
@@ -875,7 +877,7 @@ mod tests {
 
     #[test]
     fn absent_crd_is_not_a_skip() {
-        let nf = kube::Error::Api(kube::core::ErrorResponse { status: "Failure".into(), message: "nf".into(), reason: "NotFound".into(), code: 404 });
+        let nf = kube::Error::Api(Box::new(kube::core::Status { message: "nf".into(), reason: "NotFound".into(), code: 404, ..Default::default() }));
         let mut skipped = Vec::new();
         let r: Option<Vec<DynamicObject>> = take(Err(nf), "certificates", true, &mut skipped);
         assert_eq!(r.map(|v| v.len()), Some(0));

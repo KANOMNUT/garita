@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   collectingText, containerKey, hintText, newUsageHistory, podKey, pushSample, recordUsage, RIGHT_SIZING,
-  SAMPLE_CAP, sizingHints, p95Hints, withSessionFallback, P95_MIN_POINTS, percentile,
+  SAMPLE_CAP, sizingHints, p95Hints, withSessionFallback, P95_MIN_POINTS, percentile, podLevelUse, podLevelUseText,
 } from "./rightSizing";
 
 const flat = (n: number, v: number) => Array.from({ length: n }, () => v);
@@ -151,5 +151,56 @@ describe("p95Hints (24 h percentile, v2.3.0)", () => {
     const r = sizingHints(c, flat, flat);
     expect(r.state).toBe("ready");
     if (r.state === "ready") expect(hintText(r.hints[0])).toContain("in the last 10 samples");
+  });
+});
+
+describe("pod-level resources (v2.4.2)", () => {
+  // Rust sends unset fields as null, not absent.
+  const nul = null as unknown as undefined;
+  const pr = { cpu_request_m: 100, cpu_limit_m: 500, mem_request_mi: 256, mem_limit_mi: 512 };
+
+  it("hintText pod scope: undersized and oversized strings", () => {
+    expect(hintText({ resource: "memory", kind: "undersized", observedMax: 486, reference: 512, samples: 20 }, "pod"))
+      .toBe("Pod memory reached 95% of the pod-level limit (486Mi of 512Mi) in the last 20 samples.");
+    expect(hintText({ resource: "cpu", kind: "undersized", observedMax: 465, reference: 500, samples: 20 }, "pod"))
+      .toBe("Pod CPU reached 93% of the pod-level limit (465m of 500m) in the last 20 samples. It may be throttled.");
+    expect(hintText({ resource: "cpu", kind: "oversized", observedMax: 18, reference: 100, samples: 20 }, "pod"))
+      .toBe("Pod CPU stayed under 25% of the pod-level request (peak 18m, request 100m) across the last 20 samples. The pod-level request may be larger than needed.");
+    expect(hintText({ resource: "memory", kind: "oversized", observedMax: 40, reference: 256, samples: 20 }, "pod"))
+      .toContain("Pod memory stayed under 25% of the pod-level request (peak 40Mi, request 256Mi)");
+  });
+  it("the default scope keeps every container string unchanged", () => {
+    const h = { resource: "cpu" as const, kind: "undersized" as const, observedMax: 465, reference: 500, samples: 20 };
+    expect(hintText(h)).toBe(hintText(h, "container"));
+    expect(hintText(h)).toBe("CPU reached 93% of its limit (465m of 500m) in the last 20 samples. It may be throttled.");
+  });
+  it("sizingHints takes a PodResources over the pod ring, null fields count as unset", () => {
+    const r = sizingHints(pr, flat(12, 450), flat(12, 300));
+    expect(r.state === "ready" && r.hints.map((h) => `${h.resource}:${h.kind}`)).toEqual(["cpu:undersized"]);
+    const onlyLimits = { cpu_request_m: nul, cpu_limit_m: 500, mem_request_mi: nul, mem_limit_mi: nul };
+    const l = sizingHints(onlyLimits, flat(10, 10), flat(10, 99999));
+    expect(l.state === "ready" && l.hints).toEqual([]);
+    expect(sizingHints(pr, flat(9, 500), flat(9, 512))).toEqual({ state: "collecting", samples: 9 });
+  });
+  it("podLevelUse: what a container takes from the pod level", () => {
+    expect(podLevelUse({}, undefined)).toEqual([]);
+    expect(podLevelUse({}, null)).toEqual([]);
+    expect(podLevelUse({}, pr)).toEqual(["cpu", "memory"]);
+    expect(podLevelUse({ cpu_request_m: 50 }, pr)).toEqual(["memory"]);
+    expect(podLevelUse({ mem_limit_mi: 128 }, pr)).toEqual(["cpu"]);
+    expect(podLevelUse({ cpu_limit_m: 50, mem_request_mi: 10 }, pr)).toEqual([]);
+    // the pod sets cpu only: memory is not "taken" from it
+    expect(podLevelUse({}, { cpu_request_m: 100, cpu_limit_m: nul, mem_request_mi: nul, mem_limit_mi: nul })).toEqual(["cpu"]);
+    // a null pod field is unset; a zero is a set value
+    expect(podLevelUse({}, { cpu_request_m: nul, cpu_limit_m: nul, mem_request_mi: nul, mem_limit_mi: nul })).toEqual([]);
+    expect(podLevelUse({}, { cpu_request_m: 0, cpu_limit_m: nul, mem_request_mi: nul, mem_limit_mi: nul })).toEqual(["cpu"]);
+    // a container's null own field is unset too
+    expect(podLevelUse({ cpu_request_m: nul, cpu_limit_m: nul }, { ...pr, mem_request_mi: nul, mem_limit_mi: nul })).toEqual(["cpu"]);
+  });
+  it("podLevelUseText", () => {
+    expect(podLevelUseText([])).toBeNull();
+    expect(podLevelUseText(["cpu"])).toBe("Uses the pod-level CPU.");
+    expect(podLevelUseText(["memory"])).toBe("Uses the pod-level memory.");
+    expect(podLevelUseText(["cpu", "memory"])).toBe("Uses the pod-level CPU and memory.");
   });
 });

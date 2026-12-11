@@ -297,7 +297,7 @@ pub(crate) fn env_edges(pods: &[Pod], ns: &str) -> Vec<MapEdge> {
 pub(crate) fn hpa_edges(hpas: &[HorizontalPodAutoscaler], ns: &str) -> Vec<MapEdge> {
     hpas.iter()
         .filter_map(|h| {
-            let sp = h.spec.as_ref()?;
+            let sp = &h.spec;
             let kind = match sp.scale_target_ref.kind.as_str() {
                 "Deployment" => "deploy",
                 "StatefulSet" => "sts",
@@ -379,7 +379,7 @@ pub(crate) fn ready_endpoints(slices: &[EndpointSlice]) -> BTreeMap<String, usiz
     let mut m = BTreeMap::new();
     for s in slices {
         let Some(svc) = s.metadata.labels.as_ref().and_then(|l| l.get("kubernetes.io/service-name")) else { continue };
-        let n = s.endpoints.iter().filter(|e| !e.addresses.is_empty() && e.conditions.as_ref().and_then(|c| c.ready) != Some(false)).count();
+        let n = s.endpoints.iter().flatten().filter(|e| !e.addresses.is_empty() && e.conditions.as_ref().and_then(|c| c.ready) != Some(false)).count();
         *m.entry(svc.clone()).or_insert(0) += n;
     }
     m
@@ -426,7 +426,7 @@ fn hpa_status(h: &HorizontalPodAutoscaler) -> &'static str {
 }
 
 fn pdb_status(d: &PodDisruptionBudget) -> &'static str {
-    if d.status.as_ref().is_some_and(|s| s.disruptions_allowed <= 0) { "warn" } else { "ok" }
+    if d.status.as_ref().is_some_and(|s| s.disruptions_allowed.unwrap_or(0) <= 0) { "warn" } else { "ok" }
 }
 
 // ─── Assembly (pure) ─────────────────────────────────────────────────────────
@@ -443,11 +443,11 @@ fn map_nodes(src: &Sources, ns: &str) -> Vec<MapNode> {
     }
     add!(src.pods, "pods", pod_status);
     add!(src.deploys, "deploy", |d: &Deployment| {
-        let want = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
+        let want = d.spec.replicas.unwrap_or(1);
         replicas_status(want, d.status.as_ref().and_then(|s| s.ready_replicas).unwrap_or(0))
     });
     add!(src.stss, "sts", |d: &StatefulSet| {
-        let want = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
+        let want = d.spec.replicas.unwrap_or(1);
         replicas_status(want, d.status.as_ref().and_then(|s| s.ready_replicas).unwrap_or(0))
     });
     add!(src.dss, "ds", |d: &DaemonSet| {
@@ -455,12 +455,12 @@ fn map_nodes(src: &Sources, ns: &str) -> Vec<MapNode> {
         replicas_status(st.map_or(0, |s| s.desired_number_scheduled), st.map_or(0, |s| s.number_ready))
     });
     add!(src.rss, "rs", |d: &ReplicaSet| {
-        let want = d.spec.as_ref().and_then(|s| s.replicas).unwrap_or(1);
+        let want = d.spec.replicas.unwrap_or(1);
         replicas_status(want, d.status.as_ref().and_then(|s| s.ready_replicas).unwrap_or(0))
     });
     add!(src.jobs, "jobs", job_status);
     add!(src.crons, "cron", |c: &CronJob| {
-        if c.spec.as_ref().and_then(|s| s.suspend) == Some(true) { "warn" } else { "ok" }
+        if c.spec.suspend == Some(true) { "warn" } else { "ok" }
     });
     add!(src.svcs, "svc", |s: &Service| svc_status(s, ready.as_ref()));
     add!(src.ings, "ing", |_: &Ingress| "ok");

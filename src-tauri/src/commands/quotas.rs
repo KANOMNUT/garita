@@ -191,7 +191,7 @@ pub async fn list_priority_classes(context: String) -> Result<Vec<PriorityClassI
         .into_iter()
         .map(|pc| PriorityClassInfo {
             name: pc.metadata.name.unwrap_or_default(),
-            value: pc.value,
+            value: pc.value.unwrap_or_default(),
             global_default: pc.global_default.unwrap_or(false),
             preemption_policy: pc.preemption_policy.unwrap_or_default(),
             description: pc.description.unwrap_or_default(),

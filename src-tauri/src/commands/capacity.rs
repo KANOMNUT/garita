@@ -59,31 +59,48 @@ fn aggregate_resource(spec: &PodSpec, f: &dyn Fn(&Container) -> i64) -> i64 {
     app.saturating_add(sidecars).max(peak)
 }
 
+/// Pod-level `spec.resources` requests or limits (Kubernetes 1.34+, typed since k8s-openapi 0.29).
+fn pod_level(spec: &PodSpec, limits: bool) -> Option<&Quantities> {
+    let r = spec.resources.as_ref()?;
+    if limits { r.limits.as_ref() } else { r.requests.as_ref() }
+}
+
 /// Effective pod `(cpu_req_m, mem_req_bytes, cpu_lim_m, mem_lim_bytes)`, matching upstream
-/// (what `kubectl describe node` sums): pod overhead is added to requests, and to a limit only
-/// when the aggregated limit for that resource is non-zero. Absent or unparsable quantities are 0.
+/// (what `kubectl describe node` sums): a pod-level value for a resource replaces the container
+/// aggregate of that resource (requests and limits separately), then pod overhead is added to
+/// requests, and to a limit only when the resulting limit for that resource is non-zero. Absent or
+/// unparsable quantities are 0.
 pub(crate) fn pod_effective_requests(spec: &PodSpec) -> (i64, i64, i64, i64) {
     let oh = spec.overhead.as_ref();
     let (oh_cpu, oh_mem) = (cpu_m(oh, "cpu").unwrap_or(0), mem_bytes(oh, "memory").unwrap_or(0));
     let with_oh = |agg: i64, oh: i64, only_if_set: bool| {
         if only_if_set && agg == 0 { agg } else { agg.saturating_add(oh) }
     };
-    let cpu = |limits| move |c: &Container| cpu_m(qty(c, limits), "cpu").unwrap_or(0);
-    let mem = |limits| move |c: &Container| mem_bytes(qty(c, limits), "memory").unwrap_or(0);
+    let cpu = |limits: bool| match pod_level(spec, limits).and_then(|q| q.get("cpu")) {
+        Some(v) => parse_cpu_millis(&v.0).unwrap_or(0),
+        None => aggregate_resource(spec, &|c: &Container| cpu_m(qty(c, limits), "cpu").unwrap_or(0)),
+    };
+    let mem = |limits: bool| match pod_level(spec, limits).and_then(|q| q.get("memory")) {
+        Some(v) => parse_mem_bytes(&v.0).unwrap_or(0),
+        None => aggregate_resource(spec, &|c: &Container| mem_bytes(qty(c, limits), "memory").unwrap_or(0)),
+    };
     (
-        with_oh(aggregate_resource(spec, &cpu(false)), oh_cpu, false),
-        with_oh(aggregate_resource(spec, &mem(false)), oh_mem, false),
-        with_oh(aggregate_resource(spec, &cpu(true)), oh_cpu, true),
-        with_oh(aggregate_resource(spec, &mem(true)), oh_mem, true),
+        with_oh(cpu(false), oh_cpu, false),
+        with_oh(mem(false), oh_mem, false),
+        with_oh(cpu(true), oh_cpu, true),
+        with_oh(mem(true), oh_mem, true),
     )
 }
 
-/// At least one app container lacks a cpu or a memory limit.
+/// Decided per resource, as upstream does: cpu is covered by a pod-level cpu limit or by a cpu
+/// limit on every app container, and memory the same way. The pod lacks limits when either
+/// resource is not covered.
 fn lacks_limits(spec: &PodSpec) -> bool {
-    spec.containers.iter().any(|c| {
-        let l = c.resources.as_ref().and_then(|r| r.limits.as_ref());
-        l.map_or(true, |l| !l.contains_key("cpu") || !l.contains_key("memory"))
-    })
+    let covered = |key: &str| {
+        pod_level(spec, true).is_some_and(|l| l.contains_key(key))
+            || spec.containers.iter().all(|c| qty(c, true).is_some_and(|l| l.contains_key(key)))
+    };
+    !covered("cpu") || !covered("memory")
 }
 
 fn is_terminal(pod: &K8sPod) -> bool {
@@ -273,6 +290,61 @@ mod tests {
         assert!(lacks_limits(&none));
         assert!(lacks_limits(&half));
         assert!(!lacks_limits(&full));
+    }
+
+    #[test]
+    fn pod_level_values_replace_the_container_aggregate_then_overhead_is_added() {
+        let s = spec(json!({
+            "containers": [c("a", ("100m", "64Mi"), Some(("200m", "128Mi")))],
+            "initContainers": [c("i", ("500m", "512Mi"), None)],
+            "resources": {"requests": {"cpu": "1", "memory": "1Gi"}, "limits": {"cpu": "2", "memory": "2Gi"}},
+            "overhead": {"cpu": "100m", "memory": "10Mi"}
+        }));
+        assert_eq!(pod_effective_requests(&s), (1100, 1034 * MIB, 2100, 2058 * MIB));
+    }
+
+    #[test]
+    fn pod_level_applies_per_resource_and_per_side() {
+        // cpu request only at pod level: memory request, and both limits, stay the container sums.
+        let s = spec(json!({
+            "containers": [c("a", ("100m", "64Mi"), Some(("200m", "128Mi"))), c("b", ("100m", "64Mi"), Some(("200m", "128Mi")))],
+            "resources": {"requests": {"cpu": "3"}}
+        }));
+        assert_eq!(pod_effective_requests(&s), (3000, 128 * MIB, 400, 256 * MIB));
+        // A pod-level limit with no container limit: overhead is added because the limit is non-zero.
+        let s = spec(json!({
+            "containers": [c("a", ("100m", "64Mi"), None)],
+            "resources": {"limits": {"memory": "512Mi"}},
+            "overhead": {"cpu": "50m", "memory": "8Mi"}
+        }));
+        assert_eq!(pod_effective_requests(&s), (150, 72 * MIB, 0, 520 * MIB));
+    }
+
+    #[test]
+    fn pod_level_hugepages_only_changes_nothing() {
+        let s = spec(json!({
+            "containers": [c("a", ("100m", "64Mi"), Some(("200m", "128Mi")))],
+            "resources": {"requests": {"hugepages-2Mi": "4Mi"}, "limits": {"hugepages-2Mi": "4Mi"}}
+        }));
+        assert_eq!(pod_effective_requests(&s), (100, 64 * MIB, 200, 128 * MIB));
+    }
+
+    /// `lacks_limits` is decided per resource: a pod-level limit or a limit on every app container.
+    #[test]
+    fn lacks_limits_is_decided_per_resource() {
+        let mem_only = |name: &str| json!({"name": name, "resources": {"limits": {"memory": "1Gi"}}});
+        // Mix: pod-level cpu limit + every container's memory limit: nothing is missing.
+        let mix = spec(json!({"containers": [mem_only("a"), mem_only("b")], "resources": {"limits": {"cpu": "2"}}}));
+        assert!(!lacks_limits(&mix));
+        // Pod-level cpu limit, but one container has no memory limit: memory is uncovered.
+        let gap = spec(json!({"containers": [mem_only("a"), {"name": "b"}], "resources": {"limits": {"cpu": "2"}}}));
+        assert!(lacks_limits(&gap));
+        // Pod-level cpu and memory limits cover containers that set none.
+        let pod_both = spec(json!({"containers": [{"name": "a"}], "resources": {"limits": {"cpu": "1", "memory": "1Gi"}}}));
+        assert!(!lacks_limits(&pod_both));
+        // A pod-level request is not a limit.
+        let req_only = spec(json!({"containers": [{"name": "a"}], "resources": {"requests": {"cpu": "1", "memory": "1Gi"}}}));
+        assert!(lacks_limits(&req_only));
     }
 
     #[test]

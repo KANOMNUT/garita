@@ -32,7 +32,7 @@ KCFG="$TMP/kubeconfig"
 RAW="$TMP/raw"
 CREATED=0
 cleanup() {
-  docker rm -f garita-live-squid garita-live-socks >/dev/null 2>&1 || true
+  docker rm -f garita-live-squid garita-live-socks garita-live-squid-tls garita-live-squid-auth >/dev/null 2>&1 || true
   if [ "$CREATED" = 1 ]; then kind delete cluster --name "$CLUSTER" --kubeconfig "$(native "$RAW")" >/dev/null 2>&1 || true; fi
   rm -rf "$TMP"
 }
@@ -69,10 +69,59 @@ docker run -d --name garita-live-socks --network kind -p 127.0.0.1::1080 -e REQU
 hostport() { docker port "$1" "$2/tcp" | head -n1 | sed 's/.*://'; }
 SQ_PORT="$(hostport garita-live-squid 3128)"
 SO_PORT="$(hostport garita-live-socks 1080)"
+
+# https proxy (kube 5.3, v2.4.2 B7a). kube builds the TLS connection to an https proxy from the
+# CLUSTER's TLS settings: with a certificate-authority set, the proxy's certificate must chain to
+# that CA (system roots are not used). So its certificate is signed with the kind cluster's own CA,
+# whose key sits on the control-plane node. The key and certificate pass to the container as base64
+# env vars and live only in the throwaway container.
+NODE="$CLUSTER-control-plane"
+docker exec "$NODE" sh -c 'cd /tmp && openssl req -new -newkey rsa:2048 -nodes -keyout proxy.key \
+  -subj "/CN=garita-live-https-proxy" -out proxy.csr 2>/dev/null \
+  && printf "subjectAltName=IP:127.0.0.1,DNS:localhost\nextendedKeyUsage=serverAuth\n" > ext.cnf \
+  && openssl x509 -req -in proxy.csr -CA /etc/kubernetes/pki/ca.crt -CAkey /etc/kubernetes/pki/ca.key \
+     -CAcreateserial -days 1 -extfile ext.cnf -out proxy.crt 2>/dev/null'
+PROXY_CRT_B64="$(docker exec "$NODE" sh -c 'base64 -w0 /tmp/proxy.crt')"
+PROXY_KEY_B64="$(docker exec "$NODE" sh -c 'base64 -w0 /tmp/proxy.key')"
+TLSCONF='https_port 3129 tls-cert=/tmp/proxy.crt tls-key=/tmp/proxy.key
+acl tls_ports port 6443
+acl connect method CONNECT
+http_access allow connect tls_ports
+http_access deny all
+cache_effective_user proxy
+pid_filename none
+access_log stdio:/var/log/squid/access.log'
+docker run -d --name garita-live-squid-tls --network kind -p 127.0.0.1::3129 -e "SQCONF=$TLSCONF" \
+  -e "CRT=$PROXY_CRT_B64" -e "KEY=$PROXY_KEY_B64" --entrypoint sh "$SQUID" -c \
+  'echo "$CRT" | base64 -d > /tmp/proxy.crt; echo "$KEY" | base64 -d > /tmp/proxy.key; chmod 644 /tmp/proxy.crt /tmp/proxy.key; printf "%s\n" "$SQCONF" > /tmp/squid.conf; exec squid -N -f /tmp/squid.conf' >/dev/null
+
+# http proxy that requires Basic auth (-badcreds sends a wrong password). The password file is made
+# in the container with openssl; the good password is a placeholder that no context uses.
+AUTHCONF='http_port 3128
+auth_param basic program /usr/lib/squid/basic_ncsa_auth /tmp/passwd
+auth_param basic realm garita-live
+acl authed proxy_auth REQUIRED
+acl tls_ports port 6443
+acl connect method CONNECT
+http_access allow connect tls_ports authed
+http_access deny all
+cache_effective_user proxy
+pid_filename none
+access_log stdio:/var/log/squid/access.log'
+docker run -d --name garita-live-squid-auth --network kind -p 127.0.0.1::3128 -e "SQCONF=$AUTHCONF" \
+  --entrypoint sh "$SQUID" -c \
+  'printf "garita-user:%s\n" "$(openssl passwd -apr1 garita-good-placeholder)" > /tmp/passwd; chmod 644 /tmp/passwd; printf "%s\n" "$SQCONF" > /tmp/squid.conf; exec squid -N -f /tmp/squid.conf' >/dev/null
+TLS_PORT="$(hostport garita-live-squid-tls 3129)"
+AUTH_PORT="$(hostport garita-live-squid-auth 3128)"
 sleep 4
 
 # Userinfo is built at runtime (no literal credential URL in the repo).
 USERINFO_URL="$(printf '%s%s%s%s%s%s' http :// garita-user : garita-pw "@127.0.0.1:$SQ_PORT")"
+# -badcreds: the proxy requires Basic and this password is wrong (a placeholder). The live test
+# asserts it never shows up in an error, the app log or the Journal.
+BADCREDS_URL="$(printf '%s%s%s%s%s%s' http :// garita-user : garita-wrong-placeholder "@127.0.0.1:$AUTH_PORT")"
+# -goodcreds: the same proxy with the right placeholder password, a positive control for -badcreds.
+GOODCREDS_URL="$(printf '%s%s%s%s%s%s' http :// garita-user : garita-good-placeholder "@127.0.0.1:$AUTH_PORT")"
 {
   echo "apiVersion: v1"; echo "kind: Config"; echo "current-context: $CTX"
   echo "clusters:"
@@ -87,10 +136,13 @@ USERINFO_URL="$(printf '%s%s%s%s%s%s' http :// garita-user : garita-pw "@127.0.0
   emit_cluster "$CTX-socks5" "$INT_SERVER" "socks5://127.0.0.1:$SO_PORT"
   emit_cluster "$CTX-userinfo" "$INT_SERVER" "$USERINFO_URL"
   emit_cluster "$CTX-deadproxy" "$INT_SERVER" "http://127.0.0.1:9"
+  emit_cluster "$CTX-https" "$INT_SERVER" "https://127.0.0.1:$TLS_PORT"
+  emit_cluster "$CTX-badcreds" "$INT_SERVER" "$BADCREDS_URL"
+  emit_cluster "$CTX-goodcreds" "$INT_SERVER" "$GOODCREDS_URL"
   echo "users:"
   echo "- name: $CTX"; echo "  user:"; echo "    client-certificate-data: $CRT"; echo "    client-key-data: $KEY"
   echo "contexts:"
-  for s in "" -direct -http -socks5 -userinfo -deadproxy; do
+  for s in "" -direct -http -socks5 -userinfo -deadproxy -https -badcreds -goodcreds; do
     echo "- name: $CTX$s"; echo "  context: { cluster: $CTX$s, user: $CTX }"
   done
 } > "$KCFG"
@@ -102,10 +154,19 @@ cargo test --lib --no-run
 rc=0
 HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 NO_PROXY=127.0.0.1,localhost \
   cargo test --lib --offline live -- --ignored --test-threads=1 --nocapture || rc=$?
+# kube's loader cannot parse this HTTPS_PROXY (the base context has no proxy-url, so it reads it) or
+# this NO_PROXY (the -http context has a proxy-url, so it reads that): both must connect anyway (U-NP).
+HTTP_PROXY=http://127.0.0.1:9 HTTPS_PROXY='http://127.0.0.1:9 junk' NO_PROXY='127.0.0.1,localhost,<local>,' \
+  cargo test --lib --offline live::proxy::through_http_proxy -- --ignored --exact --test-threads=1 --nocapture || rc=$?
 
 echo "--- squid access log (CONNECT lines) ---"
 docker exec garita-live-squid sh -c 'grep CONNECT /var/log/squid/access.log' | tail -n 5 || true
+echo "--- https proxy access log (CONNECT lines) ---"
+docker exec garita-live-squid-tls sh -c 'grep CONNECT /var/log/squid/access.log' | tail -n 5 || true
 if [ "$rc" = 0 ] && ! docker exec garita-live-squid sh -c 'grep -q CONNECT /var/log/squid/access.log'; then
   echo "live: squid saw no CONNECT: proxy was bypassed" >&2; rc=1
+fi
+if [ "$rc" = 0 ] && ! docker exec garita-live-squid-tls sh -c 'grep -q CONNECT /var/log/squid/access.log'; then
+  echo "live: the https proxy saw no CONNECT: it was bypassed" >&2; rc=1
 fi
 exit "$rc"

@@ -11,7 +11,7 @@ use kube::{api::PostParams, Api};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
-use super::utils::client_for_context;
+use super::utils::{client_for_context, to_chrono};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ResourceCondition {
@@ -32,8 +32,7 @@ pub async fn trigger_cronjob(
         let cj_api: Api<K8sCronJob> = Api::namespaced(client.clone(), &namespace);
         let cj = cj_api.get(&name).await
             .map_err(|e| format!("Failed to get CronJob: {}", e))?;
-        let spec = cj.spec
-            .ok_or_else(|| "Failed to read CronJob: it has no spec".to_string())?;
+        let spec = cj.spec;
         let jt = spec.job_template;
 
         let ts = Utc::now().timestamp();
@@ -206,7 +205,7 @@ pub async fn get_workload_conditions(
 
     macro_rules! ts_str {
         ($t:expr) => {
-            $t.map(|t| t.0.to_rfc3339()).unwrap_or_default()
+            $t.map(|t| to_chrono(&t.0).to_rfc3339()).unwrap_or_default()
         };
     }
 
@@ -220,8 +219,8 @@ pub async fn get_workload_conditions(
                 .unwrap_or_default()
                 .into_iter()
                 .map(|c| ResourceCondition {
-                    type_: c.type_,
-                    status: c.status,
+                    type_: c.type_.unwrap_or_default(),
+                    status: c.status.unwrap_or_default(),
                     reason: c.reason.unwrap_or_default(),
                     message: c.message.unwrap_or_default(),
                     last_transition: ts_str!(c.last_transition_time),
@@ -237,8 +236,8 @@ pub async fn get_workload_conditions(
                 .unwrap_or_default()
                 .into_iter()
                 .map(|c| ResourceCondition {
-                    type_: c.type_,
-                    status: c.status,
+                    type_: c.type_.unwrap_or_default(),
+                    status: c.status.unwrap_or_default(),
                     reason: c.reason.unwrap_or_default(),
                     message: c.message.unwrap_or_default(),
                     last_transition: ts_str!(c.last_transition_time),
