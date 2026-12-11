@@ -4,6 +4,7 @@ import { useDeleteCustomResource } from "../hooks/useResources";
 import type { CustomResourceSelection } from "../types/k8s";
 import { useClusterIdentity } from "../utils/clusterIdentity";
 import { crdKubectlNoun } from "../utils/crds";
+import { meshKindLabel } from "../utils/mesh";
 import { deleteEquiv } from "../utils/kubectlEquiv";
 
 interface Props {
@@ -33,7 +34,8 @@ export function DeleteCustomResourceConfirm({ context, target, onClose, onDelete
   const identityKey = target ? `${target.crd.name}\u0000${target.item.namespace}\u0000${target.item.name}` : "";
   useEffect(() => { setError(""); }, [identityKey, context]);
 
-  const kind = target?.crd.kind ?? "";
+  // Istio's Gateway reads "Istio Gateway": a confirm that says "Delete Gateway foo" is ambiguous with the Gateway API kind.
+  const kind = target ? meshKindLabel(target.crd.group, target.crd.kind) : "";
   const name = target?.item.name ?? "";
   const namespace = target?.item.namespace ?? "";
   const clusterScoped = target?.crd.scope === "Cluster";

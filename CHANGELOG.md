@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Service mesh section.** The sidebar has a Service mesh section with Overview, Istio, Linkerd, Cilium and Other meshes pages. They show which mesh APIs the cluster serves, which namespaces are enrolled in the mesh, and each mesh's main kinds; a kind opens its custom resource list, and Back returns to the mesh page. A Mesh routes card opens HTTPRoutes, which gains a Route type filter (All, Ingress, Mesh routes). Garita reads the cluster's APIs only, so it can't tell whether a mesh's control plane is running.
+
 ### Changed
 
 - **Deprecated APIs covers Kubernetes up to 1.37.** The Health → Deprecated APIs table now says it covers releases up to 1.37 (it said 1.34). No Kubernetes API was removed in 1.35 to 1.37, so no rows were added.

@@ -7,7 +7,7 @@ import { READ_ONLY_REASON } from "./guardrails";
 import type { NamespaceRow } from "../types/k8s";
 
 const row = (over: Partial<NamespaceRow> = {}): NamespaceRow => ({
-  name: "payments", phase: "Active", age: "5d", labels: {}, deletion_timestamp: null, conditions: [], finalizers: ["kubernetes"],
+  name: "payments", phase: "Active", age: "5d", labels: {}, annotations: {}, deletion_timestamp: null, conditions: [], finalizers: ["kubernetes"],
   ...over,
 });
 const OPEN = { readOnly: false, canDelete: true };

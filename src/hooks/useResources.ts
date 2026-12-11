@@ -19,11 +19,11 @@ import type {
   EndpointsRow, EndpointSliceRow, ReplicaSetRow, WebhookConfigRow, VolumeSnapshotRow,
   DrainPreview, EvictionResult, LogStreamEvent, NeatYaml, PropagationPolicy,
   LaunchArgs, CliStatus, YamlSavePreview, HelmUpgradePreview, LogSettings, AppLogLevel, JournalEntry, WhoCanResult, RuleGrant, UnusedReport, DeprecationReport, ResourceMap, NetpolModel,
-  NamespaceRow, CustomResourceDetail, ServiceTarget, LogsTarget, MetricTemplate, MetricRangeId, MetricRange, ObservabilityDiscovery, ObservabilityKind, BackendProbe, BackendLogs,
+  NamespaceRow, MeshApis, CustomResourceDetail, ServiceTarget, LogsTarget, MetricTemplate, MetricRangeId, MetricRange, ObservabilityDiscovery, ObservabilityKind, BackendProbe, BackendLogs,
 } from "../types/k8s";
 import { METRIC_RANGES, rangeWindow, samePlotExceptRange, targetKey } from "../utils/observability";
 import { newUsageHistory, recordUsage, type UsageHistory } from "../utils/rightSizing";
-import { RESOURCE_QUERY_KEY } from "../utils/resourceQueryKey";
+import { MESH_QUERY_KEY, RESOURCE_QUERY_KEY } from "../utils/resourceQueryKey";
 import { isTerminating, namespaceNames } from "../utils/namespaces";
 import { crdReadVersion, crdRef } from "../utils/crds";
 import { assertWritable, READ_ONLY_BLOCKS_SHELL } from "../utils/guardrails";
@@ -1240,6 +1240,19 @@ export function useApiPresence(context: string, enabled = true) {
     queryKey: ["api-presence", context],
     queryFn: () => invoke<ApiPresence[]>("list_api_presence", { context }),
     enabled: !!context && enabled,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+// Service mesh detection (v2.5.0): which known mesh API groups the cluster serves, at which versions. Discovery only (never
+// list_crds, which namespace-scoped users cannot call). Cached like useApiPresence: no interval; the TopBar refresh and a
+// context switch re-run it. The Sidebar mounts it on every cluster, so it must stay this cheap.
+export function useMeshApis(context: string) {
+  return useQuery<MeshApis[], Error>({
+    queryKey: [MESH_QUERY_KEY, context],
+    queryFn: () => invoke<MeshApis[]>("list_mesh_apis", { context }),
+    enabled: !!context,
     staleTime: 5 * 60_000,
     retry: false,
   });

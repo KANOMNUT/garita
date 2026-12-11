@@ -46,6 +46,8 @@ import { ArgoGlyph } from "./ArgoGlyph";
 import { argoHealthPill, argoSyncPill, type ArgoPill } from "../utils/argoStatus";
 import { chipLabels, deletingFor, isTerminating, namespaceDeleteReason } from "../utils/namespaces";
 import { crDeniedReason, crdInstancesReason, crdReadVersion, loadCrdGrouping, saveCrdGrouping } from "../utils/crds";
+import { filterRoutes, meshKindLabel, type RouteFilter } from "../utils/mesh";
+import { MESH_PAGES, type MeshKindOrigin } from "../utils/resourceQueryKey";
 
 interface ViewProps { context: string; namespace: string; search?: string; selectedKey?: string | null; }
 
@@ -2642,21 +2644,59 @@ const httpRouteColumns: Column<HttpRouteInfo>[] = [
   { id: "age",       header: "Age",        width: 80, sortable: true, sortValue: (r) => parseAge(r.age), cell: (r) => <Dim t={r.age} /> },
 ];
 
-export const HttpRouteView = memo(function HttpRouteView({ context, namespace, search, selectedKey, onSelect }: ViewProps & { onSelect?: (r: HttpRouteInfo) => void }) {
+// "Route type" filter (service mesh, v2.5.0): Ingress routes have a Gateway parent, Mesh routes a Service parent (the GAMMA
+// pattern); a route with both is in both. Client side on `parent_refs`; the host owns the state and resets it when the view is left.
+const ROUTE_FILTERS: readonly [RouteFilter, string, string?][] = [
+  ["all", "All routes"],
+  ["ingress", "Ingress routes"],
+  ["mesh", "Mesh routes", "Gateway API routes whose parent is a Service (the GAMMA pattern)."],
+];
+const ROUTE_FILTER_EMPTY: Record<Exclude<RouteFilter, "all">, string> = { ingress: "No ingress routes found.", mesh: "No mesh routes found." };
+
+export const HttpRouteView = memo(function HttpRouteView({ context, namespace, search, selectedKey, onSelect, routeFilter = "all", onRouteFilter }: ViewProps & {
+  onSelect?: (r: HttpRouteInfo) => void;
+  routeFilter?: RouteFilter;
+  onRouteFilter?: (f: RouteFilter) => void;
+}) {
   const identity = useClusterIdentity(context);
-  const { data = [], isLoading, error, refetch } = useHttpRoutes(context, namespace);
+  const { data: all = [], isLoading, error, refetch } = useHttpRoutes(context, namespace);
+  const data = useMemo(() => filterRoutes(all, routeFilter), [all, routeFilter]);
+  // Routes exist but none match the filter: one empty message, in the table. The presence state is dropped for that case
+  // (the routes prove the API is served), because with it the table would show its own "No HTTPRoutes found" instead.
+  const filterEmpty = routeFilter !== "all" && all.length > 0 && data.length === 0;
   const [deleteTarget, setDeleteTarget] = useState<HttpRouteInfo | null>(null);
   const [deleteError, setDeleteError] = useState("");
   const deleteResource = useDeleteResource();
   const perm = usePermissions(context, namespace, "httproute");
   return (
     <>
-      <GenericResourceTable context={context} presenceKey="httproute" columns={httpRouteColumns} data={data} isLoading={isLoading}
+      <GenericResourceTable context={context} presenceKey={filterEmpty ? undefined : "httproute"} columns={httpRouteColumns} data={data} isLoading={isLoading}
         error={error} onRetry={refetch} keyFn={(r) => `${r.namespace}/${r.name}`}
         selectedKey={selectedKey} onSelect={onSelect} search={search}
         title="HTTPRoutes" count={data.length}
         emptyIcon={<Globe size={32} />}
+        emptyText={filterEmpty
+          ? `${ROUTE_FILTER_EMPTY[routeFilter]} No HTTPRoute ${namespace === "all" ? "in any namespace" : "in this namespace"} has a ${routeFilter === "mesh" ? "Service" : "Gateway"} parent.`
+          : undefined}
         onDelete={perm.canDelete ? setDeleteTarget : undefined}
+        extraLeft={onRouteFilter ? (
+          <div role="group" aria-label="Route type" className="flex items-center gap-1 bg-card/70 ring-1 ring-edge rounded-md p-0.5 shrink-0">
+            {ROUTE_FILTERS.map(([f, label, tip]) => (
+              <button
+                key={f}
+                type="button"
+                onClick={() => onRouteFilter(f)}
+                aria-pressed={routeFilter === f}
+                title={tip}
+                className={`px-2 h-6 text-[11.5px] rounded whitespace-nowrap outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70 ${
+                  routeFilter === f ? "bg-surface-tint/8 text-ink ring-1 ring-edge-strong" : "text-mute hover:text-ink"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        ) : undefined}
         extra={deleteError ? (
           <div className="mono text-[10.5px] text-bad px-2 py-1 rounded-sm bg-bad/10 ring-1 ring-bad/20 flex items-center gap-1.5">
             {deleteError}
@@ -3210,9 +3250,11 @@ const crdInstanceColumns: Column<CRDResource>[] = [
   { id: "age",  header: "Age",       width: 80, sortable: true, sortValue: (r) => parseAge(r.age), cell: (r) => <Dim t={r.age} /> },
 ];
 
-export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, namespace, search, onBack, selectedKey, onSelect, onRequestDelete }: {
+export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, namespace, search, origin = null, onBack, selectedKey, onSelect, onRequestDelete }: {
   context: string; crd: CRD; namespace: string; search?: string;
-  /** "All CRDs": back to the CRDs page. */
+  /** The mesh page this list was opened from (service mesh, v2.5.0): the back button then names that page. Null: the CRDs page. */
+  origin?: MeshKindOrigin | null;
+  /** "All CRDs" (or the origin page): back to where the list was opened from. */
   onBack: () => void;
   /** `${namespace}/${name}` of the object whose panel is open. */
   selectedKey?: string | null;
@@ -3229,27 +3271,31 @@ export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, nam
   );
   // Fails open (usePermissions' rules): only an explicit denial greys a trash, and the table puts read-only first.
   const perm = useCustomResourcePermissions(context, crd, namespace);
+  // Istio's Gateway and Linkerd's HTTPRoute must never read as the Gateway API kinds (the delete labels especially).
+  const label = meshKindLabel(crd.group, crd.kind);
+  const backLabel = origin ? MESH_PAGES[origin].label : "All CRDs";
   return (
     <GenericResourceTable context={context} columns={columns} data={data} isLoading={isLoading}
       error={error} onRetry={refetch} keyFn={(r) => `${r.namespace}/${r.name}`} search={search}
       selectedKey={selectedKey} onSelect={onSelect}
       onDelete={onRequestDelete}
-      deleteLabel={(r) => `Delete ${crd.kind} ${r.name}${r.namespace ? ` in namespace ${r.namespace}` : ""}`}
+      deleteLabel={(r) => `Delete ${label} ${r.name}${r.namespace ? ` in namespace ${r.namespace}` : ""}`}
       deleteReason={(r) => perm.canDelete ? undefined : crDeniedReason("delete", crd.plural, crd.scope === "Cluster" ? "" : r.namespace)}
-      title={crd.kind} count={data.length}
+      title={label} count={data.length}
       extraLeft={(
         <>
           <span className="mono text-[11px] text-mute truncate">{crd.group}/{crdReadVersion(crd)}</span>
           <button
             type="button"
             onClick={onBack}
+            aria-label={origin ? `Back to ${backLabel}` : undefined}
             className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-sm text-[10.5px] font-medium ring-1 ring-edge text-mute hover:text-ink hover:bg-surface-tint/4 transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70"
           >
             <ArrowLeft size={11} aria-hidden />
-            All CRDs
+            {backLabel}
           </button>
         </>
       )}
-      emptyIcon={<Boxes size={32} />} emptyText={`No ${crd.kind} resources found`} />
+      emptyIcon={<Boxes size={32} />} emptyText={`No ${label} resources found`} />
   );
 });

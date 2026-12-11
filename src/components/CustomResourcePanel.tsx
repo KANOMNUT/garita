@@ -8,6 +8,7 @@ import {
 import type { CRD, CRDResource, CustomResourceDetail, ResourceType } from "../types/k8s";
 import { useClusterIdentity } from "../utils/clusterIdentity";
 import { crDeniedReason } from "../utils/crds";
+import { meshKindLabel } from "../utils/mesh";
 import { disabledAttrs, pickDisabledReason } from "../utils/guardrails";
 import { isForbidden } from "../utils/viewState";
 import { loadNeatPref, saveNeatPref } from "../utils/neatYaml";
@@ -168,6 +169,8 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
   const { width, startResize } = useResizablePanel("detail-panel-width");
   const [tab, setTab] = useState<Tab>("Overview");
   const namespaced = crd.scope !== "Cluster";
+  // The display name of the kind: Istio's Gateway and Linkerd's HTTPRoute are told apart from the Gateway API kinds. Data calls keep `crd.kind`.
+  const kindName = meshKindLabel(crd.group, crd.kind);
 
   // Overview and Summary share one query, and only they keep it polling.
   const detailQ = useCustomResource(context, crd, item.namespace, item.name, tab === "Overview" || tab === "Summary");
@@ -218,10 +221,10 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
   let detailState: JSX.Element | null = null;
   if (!detail) {
     if (detail === null) {
-      detailState = <p className="py-8 text-center text-[12.5px] text-mute">This {crd.kind} no longer exists.</p>;
+      detailState = <p className="py-8 text-center text-[12.5px] text-mute">This {kindName} no longer exists.</p>;
     } else if (detailQ.isError && isForbidden(detailError)) {
       // No Retry: a 403 repeats.
-      detailState = <p role="alert" className="py-8 text-center text-[12.5px] text-mute">You don&apos;t have access to read this {crd.kind}.</p>;
+      detailState = <p role="alert" className="py-8 text-center text-[12.5px] text-mute">You don&apos;t have access to read this {kindName}.</p>;
     } else if (detailQ.isError) {
       detailState = (
         <div role="alert" className="py-8 flex flex-col items-center gap-3 text-center">
@@ -252,7 +255,7 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2 text-[10.5px] uppercase tracking-wider text-mute">
               <Boxes size={11} aria-hidden />
-              <span>{crd.kind}</span>
+              <span>{kindName}</span>
             </div>
             <h3 className="mono text-[14px] mt-1 break-all leading-tight">{item.name}</h3>
             {namespaced && (
@@ -276,8 +279,8 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
                 e.currentTarget.focus();
                 onRequestDelete();
               }}
-              aria-label={`Delete ${crd.kind} ${item.name}`}
-              title={`Delete ${crd.kind} ${item.name}`}
+              aria-label={`Delete ${kindName} ${item.name}`}
+              title={`Delete ${kindName} ${item.name}`}
               {...disabledAttrs(deleteReason)}
               className={`h-7 w-7 -mr-1 rounded-md hover:bg-bad/10 text-mute hover:text-bad flex items-center justify-center transition-colors ${FOCUS_RING} ${deleteReason ? "opacity-30 cursor-not-allowed" : ""}`}
             >
@@ -287,7 +290,7 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
           <button
             type="button"
             onClick={onClose}
-            aria-label={`Close ${crd.kind} panel`}
+            aria-label={`Close ${kindName} panel`}
             title="Close (Esc)"
             className={`h-7 w-7 -mr-1 rounded-md hover:bg-surface-tint/6 text-mute hover:text-ink flex items-center justify-center ${FOCUS_RING}`}
           >
@@ -297,7 +300,7 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
       </div>
 
       {/* tabs */}
-      <div role="group" aria-label={`${crd.kind} sections`} className="flex items-center gap-0.5 px-4 border-b border-edge shrink-0 overflow-x-auto">
+      <div role="group" aria-label={`${kindName} sections`} className="flex items-center gap-0.5 px-4 border-b border-edge shrink-0 overflow-x-auto">
         {TABS.map((t) => (
           <button
             key={t}
@@ -358,7 +361,7 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
                 key={`${context}\u0000${crd.name}\u0000${item.namespace}\u0000${item.name}`}
                 text={editMode ? editContent : shownYaml}
                 noun="YAML"
-                regionLabel={`${crd.kind} ${item.name} YAML`}
+                regionLabel={`${kindName} ${item.name} YAML`}
                 edit={editMode ? {
                   onChange: setEditContent,
                   onKeyDown: (e) => {
@@ -398,7 +401,7 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
                         namespace={item.namespace}
                         resourceType="crd-instances"
                         name={item.name}
-                        kindLabel={crd.kind}
+                        kindLabel={kindName}
                         yaml={editContent}
                         hasForm={false}
                         onOpenForm={() => {}}

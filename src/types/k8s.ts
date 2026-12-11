@@ -692,6 +692,8 @@ export interface NamespaceRow {
   age: string;
   /** metadata.labels, keys sorted. */
   labels: Record<string, string>;
+  /** metadata.annotations minus kubectl.kubernetes.io/last-applied-configuration; `{}` when absent. The Linkerd enrollment card reads `linkerd.io/inject` here. */
+  annotations: Record<string, string>;
   /** metadata.deletionTimestamp, RFC 3339; null when not being deleted. */
   deletion_timestamp: string | null;
   /** status.conditions in API order. */
@@ -1088,6 +1090,16 @@ export interface LogSettings {
 // list_api_presence (commands/presence.rs). `message` is "" unless state === "unknown".
 export type PresenceState = "installed" | "absent" | "unknown";
 export interface ApiPresence { key: string; group: string; state: PresenceState; version: string | null; message: string; }
+
+// list_mesh_apis (commands/mesh.rs, frozen in docs/impl/service-mesh-tasks.md A.3): one row per known mesh, absent ones included.
+// `message` is "" unless state === "unknown". `marker_kind` is null for a generic row (any served resource in a matched group counts).
+export interface MeshResource { kind: string; plural: string; version: string; namespaced: boolean }
+export interface MeshGroup { group: string; preferred_version: string; resources: MeshResource[] }
+export interface MeshApis {
+  mesh: string; label: string; first_class: boolean; looked_for: string[];
+  marker_group: string; marker_kind: string | null;
+  state: PresenceState; message: string; groups: MeshGroup[];
+}
 
 // list_problems (commands/problems.rs). Closed sets mirror the Rust rules and sources.
 export type ProblemSeverity = "critical" | "warning" | "info";

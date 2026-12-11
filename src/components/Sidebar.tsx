@@ -8,11 +8,13 @@ import {
   ChevronsUpDown, TrendingUp, Puzzle,
   Shield, ShieldCheck, GitBranch, Anchor, ShieldAlert, FolderGit2, FolderTree,
   Waypoints, Split, Copy, Webhook, Camera, Settings, History, HeartPulse, Gauge, Search, Archive, FileWarning,
+  LayoutGrid, Sailboat, Link2, Hexagon, Blocks,
 } from "lucide-react";
 import type { ResourceType } from "../types/k8s";
-import { HEALTH_PAGES, type HealthPage } from "../utils/resourceQueryKey";
+import { HEALTH_PAGES, MESH_PAGES, type HealthPage, type MeshPage } from "../utils/resourceQueryKey";
+import { meshSidebarWord } from "../utils/mesh";
 import { useClusterIdentity, CLUSTER_COLOR_CLASSES } from "../utils/clusterIdentity";
-import { useAppUpdate } from "../hooks/useResources";
+import { useAppUpdate, useMeshApis } from "../hooks/useResources";
 import { noticeLabel } from "../utils/updateState";
 import { ReadOnlyChip } from "./ReadOnlyBadge";
 import { PRODUCT_NAME } from "../brand";
@@ -22,12 +24,15 @@ interface NavItemProps {
   label: string;
   active: boolean;
   onClick: () => void;
+  /** A short status word at the right (the service mesh rows: "Not installed"). It sits inside the button, so it is part of the accessible name. */
+  trailing?: string | null;
 }
 
-const NavItem = memo(function NavItem({ icon, label, active, onClick }: NavItemProps) {
+const NavItem = memo(function NavItem({ icon, label, active, onClick, trailing }: NavItemProps) {
   return (
     <button
       onClick={onClick}
+      aria-current={active ? "page" : undefined}
       className={`group flex items-center gap-2.5 mx-2 px-2 h-7 rounded-md text-[12.5px] transition-colors
         ${active
           ? "bg-accent/12 text-ink ring-1 ring-accent/25"
@@ -38,6 +43,7 @@ const NavItem = memo(function NavItem({ icon, label, active, onClick }: NavItemP
         {icon}
       </span>
       <span className="flex-1 text-left truncate">{label}</span>
+      {trailing && <span className="text-[10.5px] text-mute shrink-0 ml-2">{trailing}</span>}
     </button>
   );
 });
@@ -75,17 +81,22 @@ interface SidebarProps {
   /** HEALTH section: the active page (its own state, since `active` is a ResourceType) and the opener. No count badges. */
   healthActive?: HealthPage | null;
   onOpenHealth?: (page: HealthPage) => void;
+  /** SERVICE MESH section (v2.5.0): the lit page (its own state, since `active` is a ResourceType) and the opener. Rendered when the host passes the opener. */
+  meshActive?: MeshPage | null;
+  onOpenMesh?: (page: MeshPage) => void;
 }
 
 export function Sidebar({
   active, setActive, currentContext, onOpenSwitcher,
-  onOpenSettings, onOpenUpdates, settingsActive, onOpenJournal, journalActive, onOpenWhoCan, whoCanActive, healthActive, onOpenHealth,
+  onOpenSettings, onOpenUpdates, settingsActive, onOpenJournal, journalActive, onOpenWhoCan, whoCanActive, healthActive, onOpenHealth, meshActive, onOpenMesh,
 }: SidebarProps) {
   const [appVersion, setAppVersion] = useState("");
   const upd = useAppUpdate();
   const notice = noticeLabel(upd.state, upd.dismissed);
   const noticeVersion = "version" in upd.state ? upd.state.version : null;
   const identity = useClusterIdentity(currentContext);
+  // The one detection query behind the mesh rows' status words (cached 5 min, no interval, no useCRDs here).
+  const mesh = useMeshApis(currentContext);
   useEffect(() => { getVersion().then(setAppVersion).catch(() => {}); }, []);
 
   const initials = useMemo(() => {
@@ -192,6 +203,16 @@ export function Sidebar({
           <NavItem icon={<Split size={15} />}    label="EndpointSlices"   active={active === "eps"}       onClick={() => setActive("eps")} />
         </SidebarSection>
 
+        {onOpenMesh && (
+          <SidebarSection label="Service mesh">
+            <NavItem icon={<LayoutGrid size={15} />} label={MESH_PAGES.overview.label} active={meshActive === "overview"} onClick={() => onOpenMesh("overview")} />
+            <NavItem icon={<Sailboat size={15} />}   label={MESH_PAGES.istio.label}   active={meshActive === "istio"}   onClick={() => onOpenMesh("istio")}   trailing={meshSidebarWord("istio", mesh.data, mesh.isError)} />
+            <NavItem icon={<Link2 size={15} />}      label={MESH_PAGES.linkerd.label} active={meshActive === "linkerd"} onClick={() => onOpenMesh("linkerd")} trailing={meshSidebarWord("linkerd", mesh.data, mesh.isError)} />
+            <NavItem icon={<Hexagon size={15} />}    label={MESH_PAGES.cilium.label}  active={meshActive === "cilium"}  onClick={() => onOpenMesh("cilium")}  trailing={meshSidebarWord("cilium", mesh.data, mesh.isError)} />
+            <NavItem icon={<Blocks size={15} />}     label={MESH_PAGES.other.label}   active={meshActive === "other"}   onClick={() => onOpenMesh("other")}   trailing={meshSidebarWord("other", mesh.data, mesh.isError)} />
+          </SidebarSection>
+        )}
+
         <SidebarSection label="Config & Storage">
           <NavItem icon={<FileCode size={15} />}    label="ConfigMaps"      active={active === "cm"}   onClick={() => setActive("cm")} />
           <NavItem icon={<Lock size={15} />}        label="Secrets"         active={active === "sec"}  onClick={() => setActive("sec")} />
@@ -217,7 +238,7 @@ export function Sidebar({
           <NavItem icon={<FolderTree size={15} />} label="Namespaces"     active={active === "ns"}     onClick={() => setActive("ns")} />
           <NavItem icon={<Server size={15} />}   label="Nodes"            active={active === "nodes"}  onClick={() => setActive("nodes")} />
           <NavItem icon={<Activity size={15} />} label="Events"           active={active === "events"} onClick={() => setActive("events")} />
-          <NavItem icon={<Puzzle size={15} />}   label="CRDs"             active={active === "crd" || active === "crd-instances"} onClick={() => setActive("crd")} />
+          <NavItem icon={<Puzzle size={15} />}   label="CRDs"             active={active === "crd" || (active === "crd-instances" && !meshActive)} onClick={() => setActive("crd")} />
           <NavItem icon={<List size={15} />}     label="Priority Classes" active={active === "pc"}     onClick={() => setActive("pc")} />
           <NavItem icon={<Webhook size={15} />}  label="Mutating Webhooks"   active={active === "mwc"} onClick={() => setActive("mwc")} />
           <NavItem icon={<Webhook size={15} />}  label="Validating Webhooks" active={active === "vwc"} onClick={() => setActive("vwc")} />
