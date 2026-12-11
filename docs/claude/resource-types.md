@@ -55,14 +55,14 @@ Every listable kind is a row below. `ResourceType` (`src/types/k8s.ts`) has one 
 
 **`argocd` and its three siblings are namespaced objects.** Listing cluster-wide is a list strategy, not a scope. `resourceNamespace()` returns `resource.ns` for them (Events tab and guided edit depend on it); `gvk_for` marks `argocd` `namespaced: true`. Treating them as cluster-scoped sends `Api::all_with` on a write path and 404s.
 
-`resourceNamespace(resource): string | null` (`src/utils/scope.ts`) returns **`null`**, never `""`, for cluster-scoped kinds (`pv`, `sc`, `nodes`, `ns`, `crd`, `croles`, `crbindings`, `pc`, `mwc`, `vwc`). `ResourceEditor` takes `namespace: string`, so callers coerce; `resource_edit.rs`'s `require_namespace()` turns a bad coercion into a readable error. `get_resource_yaml` / `apply_resource_yaml` use `fetch_all!` / `replace_all!` for these kinds.
+`resourceNamespace(resource): string | null` (`src/utils/scope.ts`) returns **`null`**, never `""`, for cluster-scoped kinds (`pv`, `sc`, `nodes`, `ns`, `crd`, `croles`, `crbindings`, `pc`, `mwc`, `vwc`). `ResourceEditor` takes `namespace: string`, so callers coerce; `resource_edit.rs`'s `require_namespace()` turns a bad coercion into a readable error. The YAML read, save and preview (`pods.rs`) take the scope from the same `gvk_for` row (`resolve_kind`, `scoped_api`): a non-namespaced row uses `Api::all_with` and ignores the namespace.
 
 ## Adding a New Resource Type
 
 1. Rust command in `src-tauri/src/commands/<resource>.rs`.
 2. Register in `lib.rs` `tauri::generate_handler![]`.
 3. TS type in `src/types/k8s.ts`; add to `ResourceType`.
-4. `get_resource_yaml` / `apply_resource_yaml` arms in `pods.rs`.
+4. A `gvk_for` row in `resource_edit.rs` (group, version, kind, plural, namespaced). The YAML tab read, YAML Save and its preview resolve the kind through it (`resolve_kind` in `pods.rs`; since v2.5.0 there are no per-kind `get_resource_yaml` / `apply_resource_yaml` arms). Without the row the YAML tab errors with `Unsupported resource type`.
 5. `Column<T>[]` + view component in `ResourceViews.tsx`.
 6. Nav item in `Sidebar.tsx`. If the **view** should hide the namespace picker, extend `viewHidesNamespacePicker` (`src/utils/scope.ts`). Not the same question as object scope (see below).
 7. Route/case in `App.tsx`.
@@ -84,17 +84,16 @@ No form is a supported state: `ResourceCreator` falls back to YAML; the panel sh
 
 **Verify by hand** (no compiler covers these): open the panel's YAML tab; if the kind is editable, the pencil form must load the live object; delete a row and ⌘N-create one, and the list must refresh by itself.
 
-### The five silent tables
+### The four silent tables
 
 A kind missing from any of these **degrades silently**, no compile error:
 
 | # | Table | File | Effect if missing |
 |---|---|---|---|
-| 1 | `get_resource_yaml` / `apply_resource_yaml` | `commands/pods.rs` | YAML tab errors |
-| 2 | `delete_resource` | `commands/pods.rs` | `unsupported resource type` |
-| 3 | `gvk_for` | `commands/resource_edit.rs` | `get_resource_json` / `patch_resource` fail; also field managers, compare, YAML Save preview. Covers every `get_resource_yaml` kind except `argo-appsets` / `argo-projects`; editability is decided only by `EDIT_FORM` |
-| 4 | `RESOURCE_QUERY_KEY` | `src/utils/resourceQueryKey.ts` | Refresh/invalidation silently does nothing |
-| 5 | `resourceNamespace()` / `CLUSTER_SCOPED_KINDS` | `src/utils/scope.ts` | Cluster-scoped kind sends a namespace on writes |
+| 1 | `delete_resource` | `commands/pods.rs` | `unsupported resource type` |
+| 2 | `gvk_for` (plus the two ArgoCD kinds `argo-appsets` / `argo-projects` in the fallback of `resolve_kind`, `commands/pods.rs`) | `commands/resource_edit.rs` | The YAML tab read, YAML Save and its preview (`Unsupported resource type`), `get_resource_json` / `patch_resource`, field managers and compare fail. One table since v2.5.0: it was two (the per-kind `get_resource_yaml` / `apply_resource_yaml` arms and `gvk_for`). Editability is decided only by `EDIT_FORM`; `gvk_for` itself lacks the two ArgoCD kinds |
+| 3 | `RESOURCE_QUERY_KEY` | `src/utils/resourceQueryKey.ts` | Refresh/invalidation silently does nothing |
+| 4 | `resourceNamespace()` / `CLUSTER_SCOPED_KINDS` | `src/utils/scope.ts` | Cluster-scoped kind sends a namespace on writes |
 
 ### Other per-kind sites
 
@@ -168,7 +167,7 @@ CRD-backed views get Not installed / No access / Nothing here from `list_api_pre
 
 ### CRD instances and the custom resource panel
 
-`crd-instances` is a `ResourceType` member, **not** a `SelectedResource` member. Only `RESOURCE_QUERY_KEY` has it (`"crd-resources"`). **A custom resource is not a `SelectedResource` member either** (plan D2): it has a runtime group, version and kind, while the five silent tables and the `Record<SelectedResource["kind"], …>` tables (`kindLabel`, `EVENT_INVOLVED_KIND`, `isHealthy`) are keyed by a static kind, and `get_resource_yaml` / `delete_resource` have no dynamic arm. So no per-kind table has a row for a custom resource, and "Adding a New Resource Type" does not apply to one. Its panel is its own component, `CustomResourcePanel.tsx` (the Pod panel is the precedent), and `CRDResource` stays `{ name, namespace, age }`: identity only.
+`crd-instances` is a `ResourceType` member, **not** a `SelectedResource` member. Only `RESOURCE_QUERY_KEY` has it (`"crd-resources"`). **A custom resource is not a `SelectedResource` member either** (plan D2): it has a runtime group, version and kind, while the four silent tables and the `Record<SelectedResource["kind"], …>` tables (`kindLabel`, `EVENT_INVOLVED_KIND`, `isHealthy`) are keyed by a static kind, and `gvk_for` and `delete_resource` have no row or arm for a runtime kind. So no per-kind table has a row for a custom resource, and "Adding a New Resource Type" does not apply to one. Its panel is its own component, `CustomResourcePanel.tsx` (the Pod panel is the precedent), and `CRDResource` stays `{ name, namespace, age }`: identity only.
 
 **Entry.** There is no Sidebar tree. The only ways in are the **Instances** button on a CRDs page row and the **Show instances** link in the CRD panel's Overview; both call `openCrdInstances` in `App.tsx`, which sets `crdTarget` and `activeResource = "crd-instances"`. The Sidebar's **CRDs** row is active on both `crd` and `crd-instances`, and the Sidebar no longer observes `useCRDs`. A context switch clears `crdTarget` while `activeResource` stays, so the view shows "Pick a CRD on the CRDs page to see its objects." with an **Open CRDs** button.
 

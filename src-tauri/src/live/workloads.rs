@@ -1,6 +1,6 @@
-//! Drain/eviction, events, delete propagation, rollback, ephemeral debug container.
+//! Drain/eviction, events, delete propagation, rollback, Run now, ephemeral debug container.
 use super::{eventually, fixture, js, Ns};
-use crate::commands::{cluster_info, drain, pods, workload_actions};
+use crate::commands::{cluster_info, drain, extras, pods, workload_actions};
 
 #[tokio::test]
 #[ignore]
@@ -113,5 +113,28 @@ async fn debug_container_second_one_keeps_first() {
     let mut names: Vec<&str> = out.split_whitespace().collect();
     names.sort_unstable(); // strategic merge does not keep append order (observed: "dbg2 dbg1")
     assert_eq!(names, ["dbg1", "dbg2"]);
+    ns.cleanup().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn run_now_creates_a_job_from_the_cronjob_template() {
+    let Some(ctx) = super::ctx() else { return };
+    let ns = Ns::create(&ctx).await;
+    let n = ns.name.clone();
+    // `unused.yaml` holds the suspended CronJob `cj`, whose template runs busybox:1.36.
+    ns.apply(fixture!("unused.yaml")).await;
+    let job = extras::trigger_cronjob(ctx.clone(), n.clone(), "cj".into()).await.unwrap();
+    println!("run now: {job}");
+    assert!(job.starts_with("cj-manual-"), "{job}");
+    let jobs = ns.kubectl(&["get", "jobs", "-o", "name"]).await.unwrap();
+    assert!(jobs.lines().any(|l| l.ends_with(&job)), "no Job {job} in:\n{jobs}");
+    // The Job carries the template's spec and the manual-instantiate annotation.
+    let image = ns.kubectl(&["get", "job", &job, "-o", "jsonpath={.spec.template.spec.containers[0].image}"]).await.unwrap();
+    assert_eq!(image, "busybox:1.36");
+    let ann = ns.kubectl(&["get", "job", &job, "-o", r"jsonpath={.metadata.annotations.cronjob\.kubernetes\.io/instantiate}"]).await.unwrap();
+    assert_eq!(ann, "manual");
+    // A CronJob that does not exist is an error, not a Job.
+    assert!(extras::trigger_cronjob(ctx.clone(), n.clone(), "nope".into()).await.is_err());
     ns.cleanup().await;
 }

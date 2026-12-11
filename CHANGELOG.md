@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Deprecated APIs covers Kubernetes up to 1.37.** The Health → Deprecated APIs table now says it covers releases up to 1.37 (it said 1.34).
+
+### Fixed
+
+- **YAML Save, rollback and Run now keep every field.** The YAML views, YAML Save and its preview, a Deployment rollback and a CronJob's manual run now work on the object as the cluster returns it, so fields newer than the Kubernetes types Garita is built with (1.37) are no longer dropped. A value of the wrong type in YAML Save is now refused by the cluster, with the cluster's message.
+
 ## [2.4.2] - 2026-12-11
 
 ### Added

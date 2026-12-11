@@ -2,15 +2,16 @@ use chrono::Utc;
 use k8s_openapi::api::apps::v1::{
     Deployment as K8sDeploy, StatefulSet as K8sSTS,
 };
-use k8s_openapi::api::batch::v1::{CronJob as K8sCronJob, Job as K8sJob};
+use k8s_openapi::api::batch::v1::CronJob as K8sCronJob;
 use k8s_openapi::api::core::v1::{
     Namespace as K8sNamespace, PersistentVolumeClaim as K8sPVC,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
-use kube::{api::PostParams, Api};
+use kube::{api::{DynamicObject, PostParams}, Api};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
+use super::resource_edit::api_resource_for;
 use super::utils::{client_for_context, to_chrono};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -22,6 +23,30 @@ pub struct ResourceCondition {
     pub last_transition: String,
 }
 
+/// The Job "Run now" creates: the CronJob's raw `spec.jobTemplate.spec`, so a field newer than
+/// this build's Kubernetes types still reaches the manual Job (a typed copy would drop it and the
+/// Job could run differently from the scheduled ones). Returns `Err` when the CronJob has no
+/// `jobTemplate.spec`. Raw reads only (`pointer`, `clone`): the CronJob is server data.
+///
+/// Named skip: `kubectl create job --from` also copies the template's labels and annotations
+/// and sets an owner reference; this does not (`open-items.md`).
+fn manual_job(cronjob: &serde_json::Value, namespace: &str, job_name: &str) -> Result<serde_json::Value, String> {
+    let spec = cronjob
+        .pointer("/spec/jobTemplate/spec")
+        .filter(|s| s.is_object())
+        .ok_or_else(|| "CronJob has no jobTemplate.spec".to_string())?;
+    Ok(serde_json::json!({
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {
+            "name": job_name,
+            "namespace": namespace,
+            "annotations": { "cronjob.kubernetes.io/instantiate": "manual" },
+        },
+        "spec": spec,
+    }))
+}
+
 #[tauri::command]
 pub async fn trigger_cronjob(
     context: String, namespace: String, name: String,
@@ -29,30 +54,23 @@ pub async fn trigger_cronjob(
     let result: Result<String, String> = async {
         let client = client_for_context(&context).await
             .map_err(|e| format!("Failed to connect: {}", e))?;
-        let cj_api: Api<K8sCronJob> = Api::namespaced(client.clone(), &namespace);
+        let cj_api: Api<DynamicObject> = Api::namespaced_with(
+            client.clone(), &namespace, &api_resource_for("batch", "v1", "CronJob", "cronjobs"),
+        );
         let cj = cj_api.get(&name).await
             .map_err(|e| format!("Failed to get CronJob: {}", e))?;
-        let spec = cj.spec;
-        let jt = spec.job_template;
 
         let ts = Utc::now().timestamp();
         let job_name = format!("{}-manual-{}", name.chars().take(48).collect::<String>(), ts % 1_000_000);
 
-        let mut annotations: BTreeMap<String, String> = BTreeMap::new();
-        annotations.insert("cronjob.kubernetes.io/instantiate".to_string(), "manual".to_string());
+        let body = manual_job(&cj.data, &namespace, &job_name)
+            .map_err(|e| format!("Failed to create job: {}", e))?;
+        let job: DynamicObject = serde_json::from_value(body)
+            .map_err(|e| format!("Failed to create job: {}", e))?;
 
-        let job = K8sJob {
-            metadata: ObjectMeta {
-                name: Some(job_name.clone()),
-                namespace: Some(namespace.clone()),
-                annotations: Some(annotations),
-                ..Default::default()
-            },
-            spec: jt.spec,
-            ..Default::default()
-        };
-
-        let job_api: Api<K8sJob> = Api::namespaced(client, &namespace);
+        let job_api: Api<DynamicObject> = Api::namespaced_with(
+            client, &namespace, &api_resource_for("batch", "v1", "Job", "jobs"),
+        );
         job_api
             .create(&PostParams::default(), &job)
             .await
@@ -63,6 +81,51 @@ pub async fn trigger_cronjob(
     crate::app_log::log_write(&context, "trigger", "cronjob", &namespace, &name, None, &result);
     result
 }
+
+#[cfg(test)]
+mod manual_job_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_job_gets_the_raw_job_template_spec_with_fields_no_typed_struct_knows() {
+        let cj = json!({"spec": {"schedule": "* * * * *", "jobTemplate": {"spec": {
+            "garitaFutureJobField": 1,
+            "template": {"spec": {
+                "garitaFutureField": {"on": true},
+                "restartPolicy": "Never",
+                "containers": [{"name": "c", "image": "x", "garitaFutureContainerField": [1]}]
+            }}
+        }}}});
+        let job = manual_job(&cj, "n", "cj-manual-1").expect("job");
+        assert_eq!(job.pointer("/spec/garitaFutureJobField"), Some(&json!(1)));
+        assert_eq!(job.pointer("/spec/template/spec/garitaFutureField/on"), Some(&json!(true)));
+        assert_eq!(job.pointer("/spec/template/spec/containers/0/garitaFutureContainerField"), Some(&json!([1])));
+        assert_eq!(job["apiVersion"], "batch/v1");
+        assert_eq!(job["kind"], "Job");
+        assert_eq!(job["metadata"]["name"], "cj-manual-1");
+        assert_eq!(job["metadata"]["namespace"], "n");
+        assert_eq!(job["metadata"]["annotations"]["cronjob.kubernetes.io/instantiate"], "manual");
+        // It is a valid DynamicObject, which is what the command sends.
+        assert!(serde_json::from_value::<DynamicObject>(job).is_ok());
+    }
+
+    #[test]
+    fn a_cronjob_without_a_job_template_spec_is_an_error_not_a_panic() {
+        for cj in [
+            json!({}),
+            json!({"spec": {}}),
+            json!({"spec": {"jobTemplate": {}}}),
+            json!({"spec": {"jobTemplate": {"spec": null}}}),
+            json!({"spec": {"jobTemplate": {"spec": "oops"}}}),
+            json!({"spec": "oops"}),
+            json!(null),
+        ] {
+            assert_eq!(manual_job(&cj, "n", "j").expect_err("err"), "CronJob has no jobTemplate.spec");
+        }
+    }
+}
+
 
 #[tauri::command]
 pub async fn create_namespace(context: String, name: String) -> Result<(), String> {

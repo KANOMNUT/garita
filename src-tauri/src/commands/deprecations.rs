@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn embedded_table_parses() {
         let t = load_table().expect("table");
-        assert_eq!(t.covers_up_to, "1.34");
+        assert_eq!(t.covers_up_to, "1.37");
         assert!(t.entries.len() > 20);
         for e in &t.entries {
             assert!(!e.group.is_empty() || e.kind == "ComponentStatus");

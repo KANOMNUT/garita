@@ -9,13 +9,12 @@ use k8s_openapi::api::apps::v1::{
 use k8s_openapi::api::batch::v1::{CronJob as K8sCronJob, Job as K8sJob};
 use k8s_openapi::api::core::v1::{
     ConfigMap as K8sConfigMap, ContainerStatus as K8sContainerStatus,
-    Endpoints as K8sEndpoints, LimitRange as K8sLR, Namespace as K8sNamespace,
+    LimitRange as K8sLR,
     Node as K8sNodeType,
     PersistentVolume as K8sPV, PersistentVolumeClaim as K8sPVC, Pod as K8sPod,
     ResourceQuota as K8sRQ, Secret as K8sSecret, Service as K8sService,
     ServiceAccount as K8sServiceAccount,
 };
-use k8s_openapi::api::discovery::v1::EndpointSlice as K8sEndpointSlice;
 use k8s_openapi::api::scheduling::v1::PriorityClass as K8sPC;
 use k8s_openapi::api::autoscaling::v2::HorizontalPodAutoscaler as K8sHPA;
 use k8s_openapi::api::networking::v1::{Ingress as K8sIngress, NetworkPolicy as K8sNetworkPolicy};
@@ -1122,8 +1121,9 @@ fn neat_value(v: &mut serde_json::Value) -> Vec<String> {
     hidden
 }
 
-/// Serialise a fetched object. `neat == false` is byte-identical to the
-/// original `get_resource_yaml` output (typed field order preserved).
+/// Serialise a fetched object. `neat == false` is the plain serialisation of the object as the
+/// server returned it. Since v2.5.0 the object is a `DynamicObject`, so the key order is no longer
+/// a typed struct's field order and no field the server holds is left out.
 pub(crate) fn render_obj<T: Serialize>(obj: &T, neat: bool) -> Result<(String, Vec<String>), String> {
     if !neat {
         let yaml = serde_yaml::to_string(obj).map_err(|e| e.to_string())?;
@@ -1158,164 +1158,18 @@ pub async fn get_resource_yaml_neat(
 async fn fetch_resource_yaml(
     context: String, namespace: String, resource_type: String, name: String, neat: bool,
 ) -> Result<(String, Vec<String>), String> {
+    // One dynamic arm for every kind, so the YAML tab shows every field the server holds, not
+    // only the ones this build's typed structs know. `resolve_kind` is the table the save and
+    // the preview read too.
+    let (ar, namespaced) = resolve_kind(&resource_type)
+        .ok_or_else(|| format!("Unsupported resource type: {}", resource_type))?;
     let client = client_for_context(&context).await
         .map_err(|e| format!("Failed to connect: {}", e))?;
-
-    macro_rules! fetch_namespaced {
-        ($T:ty, $label:literal) => {{
-            let api: Api<$T> = Api::namespaced(client, &namespace);
-            let obj = api.get(&name).await.map_err(|e| format!("Failed to get {}: {}", $label, e))?;
-            render_obj(&obj, neat)
-        }};
-    }
-
-    macro_rules! fetch_all {
-        ($T:ty, $label:literal) => {{
-            let api: Api<$T> = Api::all(client);
-            let obj = api.get(&name).await.map_err(|e| format!("Failed to get {}: {}", $label, e))?;
-            render_obj(&obj, neat)
-        }};
-    }
-
-    match resource_type.as_str() {
-        "pods" | "pod" => fetch_namespaced!(K8sPod, "pod"),
-        "deploy" | "deployment" | "deployments" => fetch_namespaced!(K8sDeployment, "deployment"),
-        "sts" | "statefulset" | "statefulsets" => fetch_namespaced!(K8sStatefulSet, "statefulset"),
-        "ds" | "daemonset" | "daemonsets" => fetch_namespaced!(K8sDaemonSet, "daemonset"),
-        "jobs" | "job" => fetch_namespaced!(K8sJob, "job"),
-        "cron" | "cronjob" | "cronjobs" => fetch_namespaced!(K8sCronJob, "cronjob"),
-        "svc" | "service" | "services" => fetch_namespaced!(K8sService, "service"),
-        "ing" | "ingress" | "ingresses" => fetch_namespaced!(K8sIngress, "ingress"),
-        "cm" | "configmap" | "configmaps" => fetch_namespaced!(K8sConfigMap, "configmap"),
-        "sec" | "secret" | "secrets" => fetch_namespaced!(K8sSecret, "secret"),
-        "pvc" | "persistentvolumeclaim" | "pvcs" => fetch_namespaced!(K8sPVC, "pvc"),
-        "pv" | "persistentvolume" | "pvs" => fetch_all!(K8sPV, "pv"),
-        "ns" | "namespace" | "namespaces" => fetch_all!(K8sNamespace, "namespace"),
-        "nodes" | "node" => fetch_all!(K8sNodeType, "node"),
-        "hpa" | "horizontalpodautoscaler" => fetch_namespaced!(K8sHPA, "hpa"),
-        "crd" | "customresourcedefinition" => fetch_all!(K8sCRD, "crd"),
-        "netpol" | "networkpolicy" => fetch_namespaced!(K8sNetworkPolicy, "networkpolicy"),
-        "sa" | "serviceaccount" => fetch_namespaced!(K8sServiceAccount, "serviceaccount"),
-        "roles" | "role" => fetch_namespaced!(K8sRole, "role"),
-        "croles" | "clusterrole" => fetch_all!(K8sClusterRole, "clusterrole"),
-        "rbindings" | "rolebinding" => fetch_namespaced!(K8sRoleBinding, "rolebinding"),
-        "crbindings" | "clusterrolebinding" => fetch_all!(K8sClusterRoleBinding, "clusterrolebinding"),
-        "sc" | "storageclass" => fetch_all!(K8sStorageClass, "storageclass"),
-        "pdb" | "poddisruptionbudget" => fetch_namespaced!(K8sPDB, "pdb"),
-        "ep" | "endpoints" => fetch_namespaced!(K8sEndpoints, "endpoints"),
-        "eps" | "endpointslice" | "endpointslices" => fetch_namespaced!(K8sEndpointSlice, "endpointslice"),
-        "rs" | "replicaset" | "replicasets" => fetch_namespaced!(K8sReplicaSet, "replicaset"),
-        "mwc" | "mutatingwebhookconfiguration" => fetch_all!(K8sMWC, "mutatingwebhookconfiguration"),
-        "vwc" | "validatingwebhookconfiguration" => fetch_all!(K8sVWC, "validatingwebhookconfiguration"),
-        "vs" | "volumesnapshot" | "volumesnapshots" => {
-            let ar = ApiResource {
-                group: "snapshot.storage.k8s.io".to_string(),
-                version: "v1".to_string(),
-                api_version: "snapshot.storage.k8s.io/v1".to_string(),
-                kind: "VolumeSnapshot".to_string(),
-                plural: "volumesnapshots".to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ar);
-            let obj = api.get(&name).await
-                .map_err(|e| format!("Failed to get volumesnapshot: {}", e))?;
-            render_obj(&obj, neat)
-        }
-        "cert" | "certificate" | "certificates" => {
-            let ar = ApiResource {
-                group: "cert-manager.io".to_string(),
-                version: "v1".to_string(),
-                api_version: "cert-manager.io/v1".to_string(),
-                kind: "Certificate".to_string(),
-                plural: "certificates".to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ar);
-            let obj = api.get(&name).await
-                .map_err(|e| format!("Failed to get certificate: {}", e))?;
-            render_obj(&obj, neat)
-        }
-        "flux-ks" | "kustomization" => {
-            let ar = ApiResource {
-                group: "kustomize.toolkit.fluxcd.io".to_string(),
-                version: "v1".to_string(),
-                api_version: "kustomize.toolkit.fluxcd.io/v1".to_string(),
-                kind: "Kustomization".to_string(),
-                plural: "kustomizations".to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ar);
-            let obj = api.get(&name).await
-                .map_err(|e| format!("Failed to get flux kustomization: {}", e))?;
-            render_obj(&obj, neat)
-        }
-        "flux-hr" | "helmrelease" => {
-            let ar = ApiResource {
-                group: "helm.toolkit.fluxcd.io".to_string(),
-                version: "v2".to_string(),
-                api_version: "helm.toolkit.fluxcd.io/v2".to_string(),
-                kind: "HelmRelease".to_string(),
-                plural: "helmreleases".to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ar);
-            let obj = api.get(&name).await
-                .map_err(|e| format!("Failed to get flux helmrelease: {}", e))?;
-            render_obj(&obj, neat)
-        }
-        "gw" | "gateway" => {
-            let ar = ApiResource {
-                group: "gateway.networking.k8s.io".to_string(),
-                version: "v1".to_string(),
-                api_version: "gateway.networking.k8s.io/v1".to_string(),
-                kind: "Gateway".to_string(),
-                plural: "gateways".to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ar);
-            let obj = api.get(&name).await
-                .map_err(|e| format!("Failed to get gateway: {}", e))?;
-            render_obj(&obj, neat)
-        }
-        "httproute" => {
-            let ar = ApiResource {
-                group: "gateway.networking.k8s.io".to_string(),
-                version: "v1".to_string(),
-                api_version: "gateway.networking.k8s.io/v1".to_string(),
-                kind: "HTTPRoute".to_string(),
-                plural: "httproutes".to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ar);
-            let obj = api.get(&name).await
-                .map_err(|e| format!("Failed to get httproute: {}", e))?;
-            render_obj(&obj, neat)
-        }
-        "argo-appsets" | "applicationset" => {
-            let ar = ApiResource {
-                group: "argoproj.io".to_string(),
-                version: "v1alpha1".to_string(),
-                api_version: "argoproj.io/v1alpha1".to_string(),
-                kind: "ApplicationSet".to_string(),
-                plural: "applicationsets".to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ar);
-            let obj = api.get(&name).await
-                .map_err(|e| format!("Failed to get argocd applicationset: {}", e))?;
-            render_obj(&obj, neat)
-        }
-        "argo-projects" | "appproject" => {
-            let ar = ApiResource {
-                group: "argoproj.io".to_string(),
-                version: "v1alpha1".to_string(),
-                api_version: "argoproj.io/v1alpha1".to_string(),
-                kind: "AppProject".to_string(),
-                plural: "appprojects".to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, &namespace, &ar);
-            let obj = api.get(&name).await
-                .map_err(|e| format!("Failed to get argocd appproject: {}", e))?;
-            render_obj(&obj, neat)
-        }
-        "rq" | "resourcequota" => fetch_namespaced!(K8sRQ, "resourcequota"),
-        "lr" | "limitrange" => fetch_namespaced!(K8sLR, "limitrange"),
-        "pc" | "priorityclass" => fetch_all!(K8sPC, "priorityclass"),
-        _ => Err(format!("Unsupported resource type: {}", resource_type)),
-    }
+    let obj = scoped_api(client, &namespace, &ar, namespaced)
+        .get(&name)
+        .await
+        .map_err(|e| format!("Failed to get {}: {}", ar.kind.to_lowercase(), e))?;
+    render_obj(&obj, neat)
 }
 
 #[tauri::command]
@@ -1500,9 +1354,10 @@ pub async fn list_pod_metrics(
 /// Why `replace_resource_yaml` failed. Kept structured so the apply path can reproduce its
 /// historical error text exactly while the preview path classifies by API status code.
 enum ReplaceError {
-    /// The YAML did not deserialise into the kind (serde error text only).
+    /// The YAML did not parse as one object (serde error text only).
     Invalid(String),
-    /// `label` is a literal for the per-kind arms and the CRD's kind for a custom resource.
+    /// `label` is the lowercase kind for a built-in or Garita kind and the CRD's own kind for a
+    /// custom resource.
     Kube { label: Cow<'static, str>, source: kube::Error },
     Unsupported(String),
 }
@@ -1518,14 +1373,6 @@ impl ReplaceError {
     }
 }
 
-struct ReplaceOutput {
-    /// The server's response to the replace, as JSON.
-    result: serde_json::Value,
-    /// `live_raw` pushed through the kind's typed struct and back, for `dropped_paths`. `None`
-    /// for `DynamicObject` kinds, or when no raw object was supplied or the round-trip failed.
-    typed_live: Option<serde_json::Value>,
-}
-
 /// `"conflict"` for 409 (a stale `resourceVersion`), `"rejected"` for any other API status.
 fn classify_replace_error(code: u16) -> &'static str {
     if code == 409 {
@@ -1535,18 +1382,26 @@ fn classify_replace_error(code: u16) -> &'static str {
     }
 }
 
-/// What a YAML replace writes to: a Garita kind string (the per-kind arms below, unchanged) or a
-/// custom resource, written as a `DynamicObject` at the CRD's group, version and plural (from
-/// `crds::cr_request`, never `kind_to_plural`).
+/// What a YAML replace writes to: a Garita kind string (resolved by `resolve_kind`) or a custom
+/// resource, written at the CRD's group, version and plural (from `crds::cr_request`, never
+/// `kind_to_plural`).
 pub(crate) enum ReplaceTarget<'a> {
     Kind(&'a str),
     Custom { ar: &'a ApiResource, namespaced: bool },
 }
 
+/// The one document a replace sends, parsed as a `DynamicObject` so every field the YAML holds
+/// reaches the server. A typed struct would drop what its k8s-openapi version does not know, and
+/// a replace removes whatever the body leaves out. One document, never the multi-document
+/// iterator (it hangs past an error).
+fn parse_replace_body(yaml: &str) -> Result<DynamicObject, ReplaceError> {
+    serde_yaml::from_str(yaml).map_err(|e| ReplaceError::Invalid(e.to_string()))
+}
+
 /// The ONE replace path. `apply_resource_yaml` and `apply_custom_resource_yaml` (real) and
 /// `preview_resource_yaml` and `preview_custom_resource_yaml` (`dry_run`) all call this, so the
-/// per-kind arms and the custom arm exist exactly once and a preview can never validate something
-/// the save would not do.
+/// arm exists exactly once and a preview can never validate something the save would not do.
+/// Returns the server's response as JSON.
 async fn replace_resource_yaml(
     client: kube::Client,
     namespace: &str,
@@ -1554,139 +1409,22 @@ async fn replace_resource_yaml(
     name: &str,
     yaml: &str,
     dry_run: bool,
-    live_raw: Option<&serde_json::Value>,
-) -> Result<ReplaceOutput, ReplaceError> {
-    let pp = PostParams { dry_run, ..Default::default() };
-
-    macro_rules! finish_typed {
-        ($T:ty, $replaced:expr) => {{
-            let typed_live = live_raw
-                .and_then(|raw| serde_json::from_value::<$T>(raw.clone()).ok())
-                .and_then(|t| serde_json::to_value(&t).ok());
-            Ok(ReplaceOutput {
-                result: serde_json::to_value(&$replaced).unwrap_or(serde_json::Value::Null),
-                typed_live,
-            })
-        }};
-    }
-    macro_rules! replace_ns {
-        ($T:ty, $label:literal) => {{
-            let api: Api<$T> = Api::namespaced(client, namespace);
-            let obj: $T = serde_yaml::from_str(yaml).map_err(|e| ReplaceError::Invalid(e.to_string()))?;
-            let replaced = api.replace(name, &pp, &obj).await
-                .map_err(|source| ReplaceError::Kube { label: Cow::Borrowed($label), source })?;
-            finish_typed!($T, replaced)
-        }};
-    }
-    macro_rules! replace_all {
-        ($T:ty, $label:literal) => {{
-            let api: Api<$T> = Api::all(client);
-            let obj: $T = serde_yaml::from_str(yaml).map_err(|e| ReplaceError::Invalid(e.to_string()))?;
-            let replaced = api.replace(name, &pp, &obj).await
-                .map_err(|source| ReplaceError::Kube { label: Cow::Borrowed($label), source })?;
-            finish_typed!($T, replaced)
-        }};
-    }
-    macro_rules! replace_dyn {
-        ($group:literal, $version:literal, $kind:literal, $plural:literal, $label:literal) => {{
-            let ar = ApiResource {
-                group: $group.to_string(),
-                version: $version.to_string(),
-                api_version: format!("{}/{}", $group, $version),
-                kind: $kind.to_string(),
-                plural: $plural.to_string(),
-            };
-            let api: Api<DynamicObject> = Api::namespaced_with(client, namespace, &ar);
-            let obj: DynamicObject = serde_yaml::from_str(yaml).map_err(|e| ReplaceError::Invalid(e.to_string()))?;
-            let replaced = api.replace(name, &pp, &obj).await
-                .map_err(|source| ReplaceError::Kube { label: Cow::Borrowed($label), source })?;
-            Ok(ReplaceOutput {
-                result: serde_json::to_value(&replaced).unwrap_or(serde_json::Value::Null),
-                typed_live: None,
-            })
-        }};
-    }
-
-    let resource_type = match target {
-        ReplaceTarget::Kind(kind) => *kind,
-        ReplaceTarget::Custom { ar, namespaced } => {
-            let ar: &ApiResource = ar;
-            let api: Api<DynamicObject> = if *namespaced {
-                Api::namespaced_with(client, namespace, ar)
-            } else {
-                Api::all_with(client, ar)
-            };
-            // One document, never the multi-document iterator (it hangs past an error).
-            let obj: DynamicObject = serde_yaml::from_str(yaml).map_err(|e| ReplaceError::Invalid(e.to_string()))?;
-            let replaced = api.replace(name, &pp, &obj).await
-                .map_err(|source| ReplaceError::Kube { label: Cow::Owned(ar.kind.clone()), source })?;
-            // A DynamicObject keeps every field, so there is no typed round-trip and nothing to drop.
-            return Ok(ReplaceOutput {
-                result: serde_json::to_value(&replaced).unwrap_or(serde_json::Value::Null),
-                typed_live: None,
-            });
+) -> Result<serde_json::Value, ReplaceError> {
+    let (ar, namespaced, label) = match target {
+        ReplaceTarget::Kind(kind) => {
+            let (ar, namespaced) = resolve_kind(kind).ok_or_else(|| ReplaceError::Unsupported(kind.to_string()))?;
+            let label = Cow::Owned(ar.kind.to_lowercase());
+            (ar, namespaced, label)
         }
+        ReplaceTarget::Custom { ar, namespaced } => ((*ar).clone(), *namespaced, Cow::Owned(ar.kind.clone())),
     };
-
-    match resource_type {
-        "pods" | "pod" => replace_ns!(K8sPod, "pod"),
-        "deploy" | "deployment" => replace_ns!(K8sDeployment, "deployment"),
-        "sts" | "statefulset" => replace_ns!(K8sStatefulSet, "statefulset"),
-        "ds" | "daemonset" => replace_ns!(K8sDaemonSet, "daemonset"),
-        "jobs" | "job" => replace_ns!(K8sJob, "job"),
-        "cron" | "cronjob" => replace_ns!(K8sCronJob, "cronjob"),
-        "svc" | "service" => replace_ns!(K8sService, "service"),
-        "ing" | "ingress" => replace_ns!(K8sIngress, "ingress"),
-        "cm" | "configmap" => replace_ns!(K8sConfigMap, "configmap"),
-        "sec" | "secret" => replace_ns!(K8sSecret, "secret"),
-        "pvc" => replace_ns!(K8sPVC, "pvc"),
-        "pv" => replace_all!(K8sPV, "pv"),
-        "ns" | "namespace" | "namespaces" => replace_all!(K8sNamespace, "namespace"),
-        "nodes" | "node" => replace_all!(K8sNodeType, "node"),
-        "hpa" | "horizontalpodautoscaler" => replace_ns!(K8sHPA, "hpa"),
-        "crd" | "customresourcedefinition" => replace_all!(K8sCRD, "crd"),
-        "netpol" | "networkpolicy" => replace_ns!(K8sNetworkPolicy, "networkpolicy"),
-        "sa" | "serviceaccount" => replace_ns!(K8sServiceAccount, "serviceaccount"),
-        "roles" | "role" => replace_ns!(K8sRole, "role"),
-        "croles" | "clusterrole" => replace_all!(K8sClusterRole, "clusterrole"),
-        "rbindings" | "rolebinding" => replace_ns!(K8sRoleBinding, "rolebinding"),
-        "crbindings" | "clusterrolebinding" => replace_all!(K8sClusterRoleBinding, "clusterrolebinding"),
-        "sc" | "storageclass" => replace_all!(K8sStorageClass, "storageclass"),
-        "pdb" | "poddisruptionbudget" => replace_ns!(K8sPDB, "pdb"),
-        "ep" | "endpoints" => replace_ns!(K8sEndpoints, "endpoints"),
-        "eps" | "endpointslice" | "endpointslices" => replace_ns!(K8sEndpointSlice, "endpointslice"),
-        "rs" | "replicaset" | "replicasets" => replace_ns!(K8sReplicaSet, "replicaset"),
-        "mwc" | "mutatingwebhookconfiguration" => replace_all!(K8sMWC, "mutatingwebhookconfiguration"),
-        "vwc" | "validatingwebhookconfiguration" => replace_all!(K8sVWC, "validatingwebhookconfiguration"),
-        "vs" | "volumesnapshot" | "volumesnapshots" => {
-            replace_dyn!("snapshot.storage.k8s.io", "v1", "VolumeSnapshot", "volumesnapshots", "volumesnapshot")
-        }
-        "cert" | "certificate" | "certificates" => {
-            replace_dyn!("cert-manager.io", "v1", "Certificate", "certificates", "certificate")
-        }
-        "flux-ks" | "kustomization" => {
-            replace_dyn!("kustomize.toolkit.fluxcd.io", "v1", "Kustomization", "kustomizations", "flux kustomization")
-        }
-        "flux-hr" | "helmrelease" => {
-            replace_dyn!("helm.toolkit.fluxcd.io", "v2", "HelmRelease", "helmreleases", "flux helmrelease")
-        }
-        "gw" | "gateway" => {
-            replace_dyn!("gateway.networking.k8s.io", "v1", "Gateway", "gateways", "gateway")
-        }
-        "httproute" => {
-            replace_dyn!("gateway.networking.k8s.io", "v1", "HTTPRoute", "httproutes", "httproute")
-        }
-        "argo-appsets" | "applicationset" => {
-            replace_dyn!("argoproj.io", "v1alpha1", "ApplicationSet", "applicationsets", "argocd applicationset")
-        }
-        "argo-projects" | "appproject" => {
-            replace_dyn!("argoproj.io", "v1alpha1", "AppProject", "appprojects", "argocd appproject")
-        }
-        "rq" | "resourcequota" => replace_ns!(K8sRQ, "resourcequota"),
-        "lr" | "limitrange" => replace_ns!(K8sLR, "limitrange"),
-        "pc" | "priorityclass" => replace_all!(K8sPC, "priorityclass"),
-        other => Err(ReplaceError::Unsupported(other.to_string())),
-    }
+    let obj = parse_replace_body(yaml)?;
+    let pp = PostParams { dry_run, ..Default::default() };
+    let replaced = scoped_api(client, namespace, &ar, namespaced)
+        .replace(name, &pp, &obj)
+        .await
+        .map_err(|source| ReplaceError::Kube { label, source })?;
+    Ok(serde_json::to_value(&replaced).unwrap_or(serde_json::Value::Null))
 }
 
 /// `apply_resource_yaml`'s body: the real replace through `replace_resource_yaml`, mapped with
@@ -1694,7 +1432,7 @@ async fn replace_resource_yaml(
 pub(crate) async fn apply_replace(
     client: kube::Client, namespace: &str, target: &ReplaceTarget<'_>, name: &str, yaml: &str,
 ) -> Result<(), String> {
-    replace_resource_yaml(client, namespace, target, name, yaml, false, None)
+    replace_resource_yaml(client, namespace, target, name, yaml, false)
         .await
         .map(|_| ())
         .map_err(|e| e.apply_message())
@@ -1722,7 +1460,9 @@ pub struct YamlSavePreview {
     pub message: String, // "" for ok; "Invalid YAML: {e}"; server ae.message verbatim for rejected/conflict
     pub live: serde_json::Value, // RAW live object; Null on invalid
     pub result: serde_json::Value, // the dry-run replace response; Null unless ok
-    pub dropped_paths: Vec<String>, // [] unless ok
+    /// Always `[]` since v2.5.0: the save sends every field of the YAML (a `DynamicObject`), so no
+    /// typed round-trip drops anything. Kept so the IPC shape stays frozen.
+    pub dropped_paths: Vec<String>,
 }
 
 fn invalid_preview(message: String) -> YamlSavePreview {
@@ -1735,84 +1475,40 @@ fn invalid_preview(message: String) -> YamlSavePreview {
     }
 }
 
-/// True for an absent value: null, `{}` or `[]`. Such a field vanishing in a typed round-trip is
-/// not a loss.
-fn is_empty_json(v: &serde_json::Value) -> bool {
-    match v {
-        serde_json::Value::Null => true,
-        serde_json::Value::Object(m) => m.is_empty(),
-        serde_json::Value::Array(a) => a.is_empty(),
-        _ => false,
-    }
-}
-
-fn join_path(parent: &str, key: &str) -> String {
-    if parent.is_empty() {
-        key.to_string()
-    } else {
-        format!("{}.{}", parent, key)
-    }
-}
-
-fn collect_dropped(raw: &serde_json::Value, typed: &serde_json::Value, path: &str, out: &mut Vec<String>) {
-    use serde_json::Value;
-    match (raw, typed) {
-        (Value::Object(r), Value::Object(t)) => {
-            for (k, rv) in r {
-                // The top-level `status` is never part of a save, so it is not "dropped".
-                if path.is_empty() && k == "status" {
-                    continue;
-                }
-                let child = join_path(path, k);
-                match t.get(k) {
-                    Some(tv) => collect_dropped(rv, tv, &child, out),
-                    None if !is_empty_json(rv) => out.push(child),
-                    None => {}
-                }
-            }
-        }
-        (Value::Array(r), Value::Array(t)) => {
-            for (i, rv) in r.iter().enumerate() {
-                let child = format!("{}[{}]", path, i);
-                match t.get(i) {
-                    Some(tv) => collect_dropped(rv, tv, &child, out),
-                    None if !is_empty_json(rv) => out.push(child),
-                    None => {}
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The dotted paths (`[i]` for array indices, sorted) present and non-empty in the `raw` live
-/// object but absent from its own typed round-trip, i.e. fields the typed `k8s-openapi` struct
-/// does not know. Because the editor is seeded from the typed fetch, such a field can never be
-/// something the user edited: every dropped path is by construction one they did not touch.
-/// Scalars are never compared, so normalisation of a value is not reported.
-fn dropped_paths(raw: &serde_json::Value, typed: &serde_json::Value) -> Vec<String> {
-    let mut out = Vec::new();
-    collect_dropped(raw, typed, "", &mut out);
-    out.sort();
-    out.dedup();
-    out
-}
-
-/// `(ApiResource, namespaced)` for the raw live GET. Normally from `gvk_for`; the two ArgoCD
-/// kinds `gvk_for` deliberately lacks use the same hardcoded version the replace arm uses.
-fn live_api_resource(resource_type: &str) -> Result<(ApiResource, bool), String> {
+/// `(ApiResource, namespaced)` for a Garita kind string: the one table behind the YAML read, the
+/// YAML save and its preview. It is `gvk_for`, plus the two ArgoCD kinds `gvk_for` deliberately
+/// lacks. Those two keep the `argoproj.io/v1alpha1` the old per-kind arms hardcoded (moved here,
+/// not fixed; `argocd.rs` discovers the real version). `None` for an unknown kind, so each
+/// caller words its own "unsupported" error.
+fn resolve_kind(resource_type: &str) -> Option<(ApiResource, bool)> {
     use super::resource_edit::{api_resource_for, gvk_for};
     if let Ok((group, version, kind, plural, namespaced)) = gvk_for(resource_type) {
-        return Ok((api_resource_for(group, version, kind, plural), namespaced));
+        return Some((api_resource_for(group, version, kind, plural), namespaced));
     }
     match resource_type {
         "argo-appsets" | "applicationset" => {
-            Ok((api_resource_for("argoproj.io", "v1alpha1", "ApplicationSet", "applicationsets"), true))
+            Some((api_resource_for("argoproj.io", "v1alpha1", "ApplicationSet", "applicationsets"), true))
         }
         "argo-projects" | "appproject" => {
-            Ok((api_resource_for("argoproj.io", "v1alpha1", "AppProject", "appprojects"), true))
+            Some((api_resource_for("argoproj.io", "v1alpha1", "AppProject", "appprojects"), true))
         }
-        other => Err(format!("Failed to preview: unsupported resource type '{}'", other)),
+        _ => None,
+    }
+}
+
+/// `resolve_kind` with the preview's error text.
+fn live_api_resource(resource_type: &str) -> Result<(ApiResource, bool), String> {
+    resolve_kind(resource_type)
+        .ok_or_else(|| format!("Failed to preview: unsupported resource type '{}'", resource_type))
+}
+
+/// A dynamic `Api` over `ar`: namespaced kinds in `namespace`, cluster-scoped kinds across the
+/// cluster (the table's bool decides, never the caller's namespace).
+fn scoped_api(client: kube::Client, namespace: &str, ar: &ApiResource, namespaced: bool) -> Api<DynamicObject> {
+    if namespaced {
+        Api::namespaced_with(client, namespace, ar)
+    } else {
+        Api::all_with(client, ar)
     }
 }
 
@@ -1838,12 +1534,7 @@ pub(crate) async fn preview_replace(
     name: &str,
     yaml: &str,
 ) -> Result<YamlSavePreview, String> {
-    let api: Api<DynamicObject> = if namespaced {
-        Api::namespaced_with(client.clone(), namespace, ar)
-    } else {
-        Api::all_with(client.clone(), ar)
-    };
-    let live = match api.get(name).await {
+    let live = match scoped_api(client.clone(), namespace, ar, namespaced).get(name).await {
         Ok(obj) => serde_json::to_value(&obj).map_err(|e| format!("Failed to preview: {}", e))?,
         Err(kube::Error::Api(ae)) => {
             return Ok(YamlSavePreview {
@@ -1857,17 +1548,14 @@ pub(crate) async fn preview_replace(
         Err(e) => return Err(format!("Failed to preview: {}", e)),
     };
 
-    match replace_resource_yaml(client, namespace, target, name, yaml, true, Some(&live)).await {
-        Ok(out) => {
-            let dropped = out.typed_live.as_ref().map(|t| dropped_paths(&live, t)).unwrap_or_default();
-            Ok(YamlSavePreview {
-                outcome: "ok".to_string(),
-                message: String::new(),
-                live,
-                result: out.result,
-                dropped_paths: dropped,
-            })
-        }
+    match replace_resource_yaml(client, namespace, target, name, yaml, true).await {
+        Ok(result) => Ok(YamlSavePreview {
+            outcome: "ok".to_string(),
+            message: String::new(),
+            live,
+            result,
+            dropped_paths: Vec::new(),
+        }),
         Err(ReplaceError::Invalid(e)) => Ok(invalid_preview(format!("Invalid YAML: {}", e))),
         Err(ReplaceError::Kube { source: kube::Error::Api(ae), .. }) => Ok(YamlSavePreview {
             outcome: classify_replace_error(ae.code).to_string(),
@@ -2344,64 +2032,137 @@ mod tests {
         assert_eq!(classify_replace_error(403), "rejected");
     }
 
-    // ---- dropped_paths -----------------------------------------------------------
+    // ---- one dynamic arm for the YAML read and save (v2.5.0) -----------------------
+
+    /// (tokens, group, version, kind, plural, namespaced)
+    type OldArm = (&'static [&'static str], &'static str, &'static str, &'static str, &'static str, bool);
+
+    /// Every token the per-kind fetch and replace arms matched before v2.5.0, with the group,
+    /// version, kind, plural and scope those arms used (the typed struct's own, or the literal
+    /// `ApiResource`). The tokens now resolve through `resolve_kind`; this table is written out
+    /// by hand so a change to `gvk_for` or the fallback cannot drift silently.
+    const OLD_ARM_KINDS: &[OldArm] = &[
+        (&["pods", "pod"], "", "v1", "Pod", "pods", true),
+        (&["deploy", "deployment", "deployments"], "apps", "v1", "Deployment", "deployments", true),
+        (&["sts", "statefulset", "statefulsets"], "apps", "v1", "StatefulSet", "statefulsets", true),
+        (&["ds", "daemonset", "daemonsets"], "apps", "v1", "DaemonSet", "daemonsets", true),
+        (&["jobs", "job"], "batch", "v1", "Job", "jobs", true),
+        (&["cron", "cronjob", "cronjobs"], "batch", "v1", "CronJob", "cronjobs", true),
+        (&["svc", "service", "services"], "", "v1", "Service", "services", true),
+        (&["ing", "ingress", "ingresses"], "networking.k8s.io", "v1", "Ingress", "ingresses", true),
+        (&["cm", "configmap", "configmaps"], "", "v1", "ConfigMap", "configmaps", true),
+        (&["sec", "secret", "secrets"], "", "v1", "Secret", "secrets", true),
+        (&["pvc", "persistentvolumeclaim", "pvcs"], "", "v1", "PersistentVolumeClaim", "persistentvolumeclaims", true),
+        (&["pv", "persistentvolume", "pvs"], "", "v1", "PersistentVolume", "persistentvolumes", false),
+        (&["ns", "namespace", "namespaces"], "", "v1", "Namespace", "namespaces", false),
+        (&["nodes", "node"], "", "v1", "Node", "nodes", false),
+        (&["hpa", "horizontalpodautoscaler"], "autoscaling", "v2", "HorizontalPodAutoscaler", "horizontalpodautoscalers", true),
+        (&["crd", "customresourcedefinition"], "apiextensions.k8s.io", "v1", "CustomResourceDefinition", "customresourcedefinitions", false),
+        (&["netpol", "networkpolicy"], "networking.k8s.io", "v1", "NetworkPolicy", "networkpolicies", true),
+        (&["sa", "serviceaccount"], "", "v1", "ServiceAccount", "serviceaccounts", true),
+        (&["roles", "role"], "rbac.authorization.k8s.io", "v1", "Role", "roles", true),
+        (&["croles", "clusterrole"], "rbac.authorization.k8s.io", "v1", "ClusterRole", "clusterroles", false),
+        (&["rbindings", "rolebinding"], "rbac.authorization.k8s.io", "v1", "RoleBinding", "rolebindings", true),
+        (&["crbindings", "clusterrolebinding"], "rbac.authorization.k8s.io", "v1", "ClusterRoleBinding", "clusterrolebindings", false),
+        (&["sc", "storageclass"], "storage.k8s.io", "v1", "StorageClass", "storageclasses", false),
+        (&["pdb", "poddisruptionbudget"], "policy", "v1", "PodDisruptionBudget", "poddisruptionbudgets", true),
+        (&["ep", "endpoints"], "", "v1", "Endpoints", "endpoints", true),
+        (&["eps", "endpointslice", "endpointslices"], "discovery.k8s.io", "v1", "EndpointSlice", "endpointslices", true),
+        (&["rs", "replicaset", "replicasets"], "apps", "v1", "ReplicaSet", "replicasets", true),
+        (&["mwc", "mutatingwebhookconfiguration"], "admissionregistration.k8s.io", "v1", "MutatingWebhookConfiguration", "mutatingwebhookconfigurations", false),
+        (&["vwc", "validatingwebhookconfiguration"], "admissionregistration.k8s.io", "v1", "ValidatingWebhookConfiguration", "validatingwebhookconfigurations", false),
+        (&["vs", "volumesnapshot", "volumesnapshots"], "snapshot.storage.k8s.io", "v1", "VolumeSnapshot", "volumesnapshots", true),
+        (&["cert", "certificate", "certificates"], "cert-manager.io", "v1", "Certificate", "certificates", true),
+        (&["flux-ks", "kustomization"], "kustomize.toolkit.fluxcd.io", "v1", "Kustomization", "kustomizations", true),
+        (&["flux-hr", "helmrelease"], "helm.toolkit.fluxcd.io", "v2", "HelmRelease", "helmreleases", true),
+        (&["gw", "gateway"], "gateway.networking.k8s.io", "v1", "Gateway", "gateways", true),
+        (&["httproute"], "gateway.networking.k8s.io", "v1", "HTTPRoute", "httproutes", true),
+        (&["argo-appsets", "applicationset"], "argoproj.io", "v1alpha1", "ApplicationSet", "applicationsets", true),
+        (&["argo-projects", "appproject"], "argoproj.io", "v1alpha1", "AppProject", "appprojects", true),
+        (&["rq", "resourcequota"], "", "v1", "ResourceQuota", "resourcequotas", true),
+        (&["lr", "limitrange"], "", "v1", "LimitRange", "limitranges", true),
+        (&["pc", "priorityclass"], "scheduling.k8s.io", "v1", "PriorityClass", "priorityclasses", false),
+    ];
 
     #[test]
-    fn dropped_ignores_empty_map_null_and_empty_array() {
-        let raw = json!({"metadata": {"name": "x"}, "spec": {"selector": {}, "tolerations": [], "note": null}});
-        let typed = json!({"metadata": {"name": "x"}, "spec": {}});
-        assert!(dropped_paths(&raw, &typed).is_empty());
+    fn every_old_fetch_and_replace_token_resolves_to_the_same_kind() {
+        for (tokens, group, version, kind, plural, namespaced) in OLD_ARM_KINDS {
+            for token in *tokens {
+                let (ar, ns) = live_api_resource(token).unwrap_or_else(|e| panic!("{token}: {e}"));
+                assert_eq!(
+                    (ar.group.as_str(), ar.version.as_str(), ar.kind.as_str(), ar.plural.as_str(), ns),
+                    (*group, *version, *kind, *plural, *namespaced),
+                    "token {token}"
+                );
+                let api_version = if group.is_empty() { version.to_string() } else { format!("{group}/{version}") };
+                assert_eq!(ar.api_version, api_version, "token {token}");
+            }
+        }
     }
 
     #[test]
-    fn dropped_reports_unknown_nested_key_in_container() {
-        let raw = json!({"spec": {"containers": [
-            {"name": "a", "image": "x"},
-            {"name": "b", "image": "y", "futureField": {"on": true}}
-        ]}});
-        let typed = json!({"spec": {"containers": [
-            {"name": "a", "image": "x"},
-            {"name": "b", "image": "y"}
-        ]}});
-        assert_eq!(dropped_paths(&raw, &typed), vec!["spec.containers[1].futureField".to_string()]);
-        // A key dropped from the first element is reported with that element's index.
-        let raw0 = json!({"spec": {"containers": [{"name": "a", "extra": 1}]}});
-        let typed0 = json!({"spec": {"containers": [{"name": "a"}]}});
-        assert_eq!(dropped_paths(&raw0, &typed0), vec!["spec.containers[0].extra".to_string()]);
+    fn unknown_kind_stays_unsupported() {
+        assert!(resolve_kind("nope").is_none());
+        assert!(resolve_kind("").is_none());
+        assert_eq!(
+            ReplaceError::Unsupported("nope".into()).apply_message(),
+            "Unsupported resource type: nope"
+        );
+    }
+
+    /// A key no `k8s-openapi` struct knows, at the depths the old typed arms lost data.
+    const FUTURE_YAML: &str = "\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: n
+spec:
+  garitaFutureSpecField: 1
+  template:
+    spec:
+      garitaFutureField:
+        on: true
+      containers:
+        - name: c
+          image: x
+          garitaFutureContainerField: [1, 2]
+";
+
+    #[test]
+    fn the_replace_body_keeps_fields_no_typed_struct_knows() {
+        let obj = match parse_replace_body(FUTURE_YAML) {
+            Ok(o) => o,
+            Err(e) => panic!("parse failed: {}", e.apply_message()),
+        };
+        // What `Api::replace` sends is this value's serialisation.
+        let sent = serde_json::to_value(&obj).expect("json");
+        assert_eq!(sent.pointer("/spec/garitaFutureSpecField"), Some(&json!(1)));
+        assert_eq!(sent.pointer("/spec/template/spec/garitaFutureField/on"), Some(&json!(true)));
+        assert_eq!(sent.pointer("/spec/template/spec/containers/0/garitaFutureContainerField"), Some(&json!([1, 2])));
+        assert_eq!(sent["apiVersion"], "apps/v1");
+        assert_eq!(sent["kind"], "Deployment");
+        assert_eq!(sent["metadata"]["name"], "web");
     }
 
     #[test]
-    fn dropped_skips_top_level_status_only() {
-        let raw = json!({"status": {"phase": "Running"}, "spec": {"status": {"x": 1}}});
-        let typed = json!({"spec": {}});
-        assert_eq!(dropped_paths(&raw, &typed), vec!["spec.status".to_string()]);
+    fn the_yaml_read_shows_fields_no_typed_struct_knows() {
+        let obj = parse_replace_body(FUTURE_YAML).ok().expect("parse");
+        let (yaml, hidden) = render_obj(&obj, false).expect("render");
+        assert!(hidden.is_empty());
+        assert!(yaml.contains("garitaFutureField"), "{yaml}");
+        assert!(yaml.contains("garitaFutureContainerField"), "{yaml}");
     }
 
     #[test]
-    fn dropped_is_sorted_and_ignores_scalar_differences() {
-        let raw = json!({"spec": {"b": 1, "a": {"c": 2}, "same": "raw"}});
-        let typed = json!({"spec": {"same": "normalised"}});
-        assert_eq!(dropped_paths(&raw, &typed), vec!["spec.a".to_string(), "spec.b".to_string()]);
-    }
-
-    #[test]
-    fn dropped_reports_missing_array_elements() {
-        let raw = json!({"spec": {"ports": [{"port": 1}, {"port": 2}]}});
-        let typed = json!({"spec": {"ports": [{"port": 1}]}});
-        assert_eq!(dropped_paths(&raw, &typed), vec!["spec.ports[1]".to_string()]);
-    }
-
-    #[test]
-    fn dropped_against_a_real_typed_round_trip() {
-        // A field this k8s-openapi struct does not know disappears in the round trip.
-        let raw = json!({
-            "apiVersion": "v1", "kind": "ConfigMap",
-            "metadata": {"name": "c", "labels": {}, "annotations": {}},
-            "data": {"a": "b"},
-            "someFutureField": {"x": 1}
-        });
-        let typed = serde_json::to_value(serde_json::from_value::<K8sConfigMap>(raw.clone()).expect("typed")).expect("json");
-        assert_eq!(dropped_paths(&raw, &typed), vec!["someFutureField".to_string()]);
+    fn a_body_that_is_not_one_object_is_invalid_not_a_panic() {
+        for bad in ["a: [", "- a\n- b\n", "just text"] {
+            assert!(
+                matches!(parse_replace_body(bad), Err(ReplaceError::Invalid(_))),
+                "{:?}",
+                bad
+            );
+        }
     }
 
     #[test]
