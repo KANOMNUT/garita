@@ -28,7 +28,6 @@ use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomRe
 use kube::{api::{ApiResource, AttachParams, DeleteParams, DynamicObject, ListParams, LogParams, Patch, PatchParams, PostParams}, Api};
 use tokio::io::AsyncReadExt as _;
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::HashMap;
 use tauri::ipc::Channel;
 
@@ -1351,19 +1350,20 @@ pub async fn list_pod_metrics(
 
 // ─── Apply (replace) resource YAML + the save preview ─────────────────────────
 
-/// Why `replace_resource_yaml` failed. Kept structured so the apply path can reproduce its
-/// historical error text exactly while the preview path classifies by API status code.
+/// Why `replace_resource_yaml` failed. Kept structured so the apply path can keep its error text
+/// shape (`Failed to apply <label>: …`) while the preview path classifies by API status code.
 enum ReplaceError {
     /// The YAML did not parse as one object (serde error text only).
     Invalid(String),
     /// `label` is the lowercase kind for a built-in or Garita kind and the CRD's own kind for a
     /// custom resource.
-    Kube { label: Cow<'static, str>, source: kube::Error },
+    Kube { label: String, source: kube::Error },
     Unsupported(String),
 }
 
 impl ReplaceError {
-    /// The text `apply_resource_yaml` has always returned.
+    /// The text `apply_resource_yaml` returns: `Invalid YAML: …`, `Failed to apply <label>: …`,
+    /// `Unsupported resource type: …`.
     fn apply_message(&self) -> String {
         match self {
             ReplaceError::Invalid(e) => format!("Invalid YAML: {}", e),
@@ -1398,6 +1398,16 @@ fn parse_replace_body(yaml: &str) -> Result<DynamicObject, ReplaceError> {
     serde_yaml::from_str(yaml).map_err(|e| ReplaceError::Invalid(e.to_string()))
 }
 
+/// Kinds whose YAML may be read but never saved or previewed as a whole-object replace. An ArgoCD
+/// Application carries the sync `.operation` and (its CRD has no status subresource) its `status`;
+/// a replace would clear or rewrite both. Every ArgoCD write is a merge patch (the sync
+/// `.operation`, the refresh annotation, the guided form's `spec`; `argocd.md`), never a
+/// whole-object replace, so `argocd` and `application` stay `Unsupported` for the save and the
+/// preview. The CRDs-page route (`ReplaceTarget::Custom`) is not covered (`open-items.md`).
+fn kind_is_read_only_yaml(kind: &str) -> bool {
+    matches!(kind, "argocd" | "application")
+}
+
 /// The ONE replace path. `apply_resource_yaml` and `apply_custom_resource_yaml` (real) and
 /// `preview_resource_yaml` and `preview_custom_resource_yaml` (`dry_run`) all call this, so the
 /// arm exists exactly once and a preview can never validate something the save would not do.
@@ -1412,11 +1422,14 @@ async fn replace_resource_yaml(
 ) -> Result<serde_json::Value, ReplaceError> {
     let (ar, namespaced, label) = match target {
         ReplaceTarget::Kind(kind) => {
+            if kind_is_read_only_yaml(kind) {
+                return Err(ReplaceError::Unsupported(kind.to_string()));
+            }
             let (ar, namespaced) = resolve_kind(kind).ok_or_else(|| ReplaceError::Unsupported(kind.to_string()))?;
-            let label = Cow::Owned(ar.kind.to_lowercase());
+            let label = ar.kind.to_lowercase();
             (ar, namespaced, label)
         }
-        ReplaceTarget::Custom { ar, namespaced } => ((*ar).clone(), *namespaced, Cow::Owned(ar.kind.clone())),
+        ReplaceTarget::Custom { ar, namespaced } => ((*ar).clone(), *namespaced, ar.kind.clone()),
     };
     let obj = parse_replace_body(yaml)?;
     let pp = PostParams { dry_run, ..Default::default() };
@@ -1496,9 +1509,11 @@ fn resolve_kind(resource_type: &str) -> Option<(ApiResource, bool)> {
     }
 }
 
-/// `resolve_kind` with the preview's error text.
+/// `resolve_kind` with the preview's error text. A kind that is read-only as YAML (`argocd`,
+/// `application`) is unsupported here, like in the save, so the preview never reads or dry-runs it.
 fn live_api_resource(resource_type: &str) -> Result<(ApiResource, bool), String> {
     resolve_kind(resource_type)
+        .filter(|_| !kind_is_read_only_yaml(resource_type))
         .ok_or_else(|| format!("Failed to preview: unsupported resource type '{}'", resource_type))
 }
 
@@ -2101,6 +2116,31 @@ mod tests {
     }
 
     #[test]
+    fn argocd_application_is_readable_but_never_saved_or_previewed_as_a_replace() {
+        for token in ["argocd", "application"] {
+            assert!(resolve_kind(token).is_some(), "the read resolves {token}");
+            assert!(kind_is_read_only_yaml(token), "the save and the preview refuse {token}");
+            assert_eq!(
+                live_api_resource(token).expect_err("preview refuses"),
+                format!("Failed to preview: unsupported resource type '{token}'")
+            );
+        }
+        // Every other token the old arms served stays savable.
+        for (tokens, ..) in OLD_ARM_KINDS {
+            for token in *tokens {
+                assert!(!kind_is_read_only_yaml(token), "{token}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_document_parses_so_the_server_has_to_refuse_it() {
+        // serde_yaml 0.9 reads an empty document as an empty mapping. The live harness
+        // (`yaml_preview_ok_conflict_invalid_then_apply`) shows the API server refuses it.
+        assert!(parse_replace_body("").is_ok());
+    }
+
+    #[test]
     fn unknown_kind_stays_unsupported() {
         assert!(resolve_kind("nope").is_none());
         assert!(resolve_kind("").is_none());
@@ -2209,13 +2249,13 @@ spec:
     #[test]
     fn replace_error_apply_text_keeps_the_kind_label_and_takes_a_custom_one() {
         // `kube::Error::Api` displays as "ApiError: {message}: {reason} ({debug})".
-        let builtin = ReplaceError::Kube { label: Cow::Borrowed("deployment"), source: api_error(409, "stale") };
+        let builtin = ReplaceError::Kube { label: "deployment".to_string(), source: api_error(409, "stale") };
         assert!(
             builtin.apply_message().starts_with("Failed to apply deployment: ApiError: stale: Test ("),
             "{}",
             builtin.apply_message()
         );
-        let custom = ReplaceError::Kube { label: Cow::Owned("Widget".to_string()), source: api_error(422, "bad spec") };
+        let custom = ReplaceError::Kube { label: "Widget".to_string(), source: api_error(422, "bad spec") };
         assert!(
             custom.apply_message().starts_with("Failed to apply Widget: ApiError: bad spec: Test ("),
             "{}",

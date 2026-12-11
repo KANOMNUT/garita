@@ -126,7 +126,6 @@ mod manual_job_tests {
     }
 }
 
-
 #[tauri::command]
 pub async fn create_namespace(context: String, name: String) -> Result<(), String> {
     let result: Result<(), String> = async {
