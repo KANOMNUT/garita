@@ -43,6 +43,15 @@ No `ResourceType` is added, so the five per-kind tables, `CLUSTER_SCOPED_KINDS` 
 - v2.5.0 changes no dependency. `cargo deny check advisories` passes at `0b09b2e`. Dependabot #23 and #24 were closed as superseded on 2026-12-11. Their successor #27 fails `tauri build` until the npm plugin pins move with it ("Found version mismatched Tauri packages"); #25 changes workflows only. Neither lands before wave 0, and neither is in v2.5.0 unless the user says so (ledger).
 - **No security-engineer gate for this diff:** it adds no write command, capability, credential path or Secret path, and no dependency. M1 changes how a replace is serialised, not who may do it, and the Secret YAML read stays the same command behind the same reveal. If a dependency PR (#27 bumps the updater plugin, a hard-rule area) or any `Cargo.lock` change joins the diff, a security-engineer reviews it before the release commit.
 
+### K0.7 User decisions (v2.5.0 run, 2026-12-11 to 2026-12-13)
+
+- **U-K1, 1.38 deprecations:** (a). v2.5.0 ships `covers_up_to = 1.37`. On 2026-12-13 the user chose to release before 1.38 GA (planned 2026-12-16), so M2b did not run; the 1.38 pass moves to the next release.
+- **U-K2, Dependabot:** (a). No dependency PR in v2.5.0. After the release, one deps chore on `main`: #27 with the matching npm pins, `THIRD_PARTY_LICENSES` and a security-engineer check of the updater bump; #25 once its CI can run.
+- **U-K4, P1 polish:** (a). The frozen P1 scope shipped, polish included.
+- **FB1-2, ArgoCD Application replace from the CRDs page** (pre-existing since v2.4.1, found in review): documented only (`docs/claude/writes.md`, `docs/claude/open-items.md`). The YAML save and preview of the `argocd` / `application` kind tokens are refused since v2.5.0; the `ReplaceTarget::Custom` route stays open.
+- **U29 S2, Mesh routes link:** option (a), the link opens HTTPRoutes at All namespaces (main-session default, UX-recommended).
+- **Release commit:** carries `[skip ci]`, like every commit of the run.
+
 ---
 
 ## Addendum A (FROZEN 2026-12-10)
