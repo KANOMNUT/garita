@@ -473,34 +473,6 @@ pub(crate) fn parse_mem_mib(s: &str) -> Option<i64> {
     parse_mem_bytes(s).map(|b| b / 1_048_576)
 }
 
-// ─── Dynamic-object plural helper ────────────────────────────────────────────
-
-/// Map a Kubernetes `kind` (e.g. "Gateway") to its lowercase plural resource name (e.g.
-/// "gateways"), for building an `ApiResource` when talking to a CRD/DynamicObject.
-///
-/// Consolidated from two independent, both-slightly-wrong copies (see
-/// docs/plan-tls-cert-and-context-new.md §3.2): `resource_create.rs` used a `y`→`ies` suffix
-/// rule that turns `Gateway` into `gatewaies`, and `argocd.rs` used a bare `+s` fallback that
-/// turns `PriorityClass` into `priorityclasss`. This version keeps the explicit-irregular-arms
-/// + `+s` fallback shape (the correct one) and adds the missing `PriorityClass` arm.
-pub(crate) fn kind_to_plural(kind: &str) -> String {
-    match kind {
-        "Ingress"                    => "ingresses".to_string(),
-        "NetworkPolicy"              => "networkpolicies".to_string(),
-        "HorizontalPodAutoscaler"    => "horizontalpodautoscalers".to_string(),
-        "CustomResourceDefinition"   => "customresourcedefinitions".to_string(),
-        "PodDisruptionBudget"        => "poddisruptionbudgets".to_string(),
-        "ClusterRole"                => "clusterroles".to_string(),
-        "ClusterRoleBinding"         => "clusterrolebindings".to_string(),
-        "RoleBinding"                => "rolebindings".to_string(),
-        "ServiceAccount"             => "serviceaccounts".to_string(),
-        "StorageClass"               => "storageclasses".to_string(),
-        "PriorityClass"              => "priorityclasses".to_string(),
-        "Endpoints"                  => "endpoints".to_string(),
-        k                            => format!("{}s", k.to_lowercase()),
-    }
-}
-
 // ─── Namespace macro ─────────────────────────────────────────────────────────
 
 /// Resolve "all" / "" to a namespaced or cluster-scoped kube Api.
@@ -518,14 +490,7 @@ pub(crate) use namespaced_or_all;
 
 #[cfg(test)]
 mod tests {
-    use super::{age_from_timestamp, friendly_auth_error, kind_to_plural, parse_mem_bytes, parse_mem_mib, safe_error_text, scrubbed, to_chrono};
-
-    /// Regression test for the `endpointss` bug (docs/plan-kubeconfig-and-parity.md §3.1): the
-    /// bare `+s` fallback used to turn "Endpoints" (already plural) into "endpointss".
-    #[test]
-    fn endpoints_plural_is_not_doubled() {
-        assert_eq!(kind_to_plural("Endpoints"), "endpoints");
-    }
+    use super::{age_from_timestamp, friendly_auth_error, parse_mem_bytes, parse_mem_mib, safe_error_text, scrubbed, to_chrono};
 
     #[test]
     fn memory_quantity_table() {

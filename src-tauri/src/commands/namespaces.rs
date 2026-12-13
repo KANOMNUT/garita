@@ -6,6 +6,9 @@ use std::collections::BTreeMap;
 use super::extras::ResourceCondition;
 use super::utils::{age_from_timestamp, client_for_context, to_chrono};
 
+/// Dropped from `annotations`: it is a copy of the whole object, not metadata anyone reads.
+const LAST_APPLIED: &str = "kubectl.kubernetes.io/last-applied-configuration";
+
 /// One namespace for the Namespaces page, the namespace picker and every consumer that needs only
 /// names. Mirrors `NamespaceRow` in `src/types/k8s.ts`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -18,6 +21,9 @@ pub struct NamespaceRow {
     pub age: String,
     /// `metadata.labels`, sorted by key (a `BTreeMap`, so the chip order is stable).
     pub labels: BTreeMap<String, String>,
+    /// `metadata.annotations` minus `kubectl.kubernetes.io/last-applied-configuration`, sorted by
+    /// key; `{}` when absent. The mesh enrollment cards read `linkerd.io/inject` here.
+    pub annotations: BTreeMap<String, String>,
     /// `metadata.deletionTimestamp` as RFC 3339; `None` when the namespace is not being deleted.
     pub deletion_timestamp: Option<String>,
     /// `status.conditions` in API order.
@@ -49,12 +55,15 @@ pub(crate) fn namespace_row(ns: Namespace) -> NamespaceRow {
         })
         .collect();
     let finalizers = ns.spec.and_then(|s| s.finalizers).unwrap_or_default();
+    let mut annotations = ns.metadata.annotations.unwrap_or_default();
+    annotations.remove(LAST_APPLIED);
 
     NamespaceRow {
         name: ns.metadata.name.unwrap_or_default(),
         phase,
         age,
         labels: ns.metadata.labels.unwrap_or_default(),
+        annotations,
         deletion_timestamp,
         conditions,
         finalizers,
@@ -176,16 +185,34 @@ mod tests {
         assert_eq!(row.phase, "");
         assert_eq!(row.age, "—");
         assert!(row.labels.is_empty());
+        assert!(row.annotations.is_empty());
         assert!(row.deletion_timestamp.is_none());
         assert!(row.conditions.is_empty());
         assert!(row.finalizers.is_empty());
     }
 
     #[test]
+    fn annotations_drop_the_last_applied_copy_and_keep_the_rest_sorted() {
+        let row = namespace_row(ns_from(json!({
+            "metadata": {
+                "name": "meshed",
+                "annotations": {
+                    "linkerd.io/inject": "enabled",
+                    "kubectl.kubernetes.io/last-applied-configuration": "{\"kind\":\"Namespace\"}",
+                    "a-note": "x"
+                }
+            }
+        })));
+        let keys: Vec<&str> = row.annotations.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["a-note", "linkerd.io/inject"]);
+        assert_eq!(row.annotations.get("linkerd.io/inject").map(String::as_str), Some("enabled"));
+    }
+
+    #[test]
     fn row_serialises_with_the_field_names_the_frontend_reads() {
         let row = namespace_row(ns_from(json!({ "metadata": { "name": "n" } })));
         let v = serde_json::to_value(&row).expect("serialises");
-        for key in ["name", "phase", "age", "labels", "deletion_timestamp", "conditions", "finalizers"] {
+        for key in ["name", "phase", "age", "labels", "annotations", "deletion_timestamp", "conditions", "finalizers"] {
             assert!(v.get(key).is_some(), "missing key {}", key);
         }
         assert!(v["deletion_timestamp"].is_null());

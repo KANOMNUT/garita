@@ -34,7 +34,7 @@ ArgoCD v2.8+ (`resourceHealthSource: appTree`) keeps per-resource health only in
 | `batch/Job` | `Complete=True` | `Failed=True` Degraded; else Progressing |
 | everything else | always Healthy (no fetch) | Sync shows drift |
 
-Fetch failure (resource deleted since reconcile): `Missing`. `kind_to_plural()` handles irregular plurals for `ApiResource`.
+Fetch failure (resource deleted since reconcile): `Missing`. Each of the ten fetched kinds carries its literal plural in `k8s_resource_health` (no discovery call per resource, no suffix rule).
 
 **Sync and Health are independent; never collapse or fall back one to the other.** Sync (`status.resources[].status`) = does the cluster match git. Health (K8s `.status`) = does it work. A hand-edited ConfigMap goes `OutOfSync` after the next reconcile (~3 min) and stays `Healthy`.
 
@@ -66,8 +66,8 @@ Overview, Resources and Events were reorganised. Architecture unchanged: local h
 ## ArgoCD Lens Parity (v1.0.0)
 
 - Commands `list_argocd_appsets`, `list_argocd_projects`, `list_argocd_repositories`: `context` only, cluster-wide via `Api::all_with`.
-- **Runtime version discovery:** `argo_api_resource(client, kind, plural)` uses `kube::discovery::group(client, "argoproj.io")` + `recommended_kind`. Only `DiscoveryError::MissingApiGroup` means "not installed" → `Ok(None)` (lists return empty; the four mutations return a clear `Err`). Every other error propagates. **Never hardcode a version matrix.** (Flux, Gateway, cert-manager and the `pods.rs` arms still hardcode one version each.)
-- `ResourceType` gains `argo-appsets`, `argo-projects`, `argo-repos`. Only the first two are in `SelectedResource`; repos have no detail panel, no `tabsFor()` branch, no `get_resource_yaml` arm.
+- **Runtime version discovery:** `argo_api_resource(client, kind, plural)` uses `kube::discovery::group(client, "argoproj.io")` + `recommended_kind`. Only `DiscoveryError::MissingApiGroup` means "not installed" → `Ok(None)` (lists return empty; the four mutations return a clear `Err`). Every other error propagates. **Never hardcode a version matrix.** (Flux, Gateway, cert-manager, the `gvk_for` rows, `resolve_kind`'s ArgoCD fallback and the `delete_resource` arms still hardcode one version each.)
+- `ResourceType` gains `argo-appsets`, `argo-projects`, `argo-repos`. Only the first two are in `SelectedResource`; repos have no detail panel, no `tabsFor()` branch, no `resolve_kind` row (no YAML read or save).
 - **Repositories:** Secrets labelled `argocd.argoproj.io/secret-type in (repository, repo-creds)` in the ArgoCD namespace, falling back to `argocd-cm` `repositories`. **Return an allowlist of non-secret fields only.** `auth_method` is derived from which keys exist: `sshPrivateKey` "ssh", `password` "https", `githubAppPrivateKey` "github-app", else "none".
 - **7-bucket health strip** in `ArgoCDView` (Total / Synced / Healthy / OutOfSync / Degraded / Missing / Progressing) as filter cards. "Healthy" = `health_status === "Healthy"` alone.
 - Columns: **Destination** (`dest_namespace`, `dest_server` tooltip); **Revision** shows `last_commit`, `target_revision` secondary. `last_commit` is `last_commit_display(status.sync.revision)` in `argocd.rs`: `—` when the revision is empty, else `short_revision`, so a 40-hex SHA is shortened to 7 characters and a chart version (`10.11.12`), tag or branch name stays whole. The Overview shows the same value. It is the same string as `ArgoCdHistoryEntry.revision` for the same revision (both go through `short_revision`), so a client can match the two exactly. **Never slice a revision by byte index:** `panic = "abort"` kills the app on a non-ASCII revision (the old `revision[..7]` did), and it cut `10.11.12` to `10.11.1`. `last_commit_display_rules` pins this.

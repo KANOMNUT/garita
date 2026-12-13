@@ -103,6 +103,7 @@ use commands::{
     gateway::{list_gateways, list_gateway_classes, list_http_routes},
     graph::get_resource_graph,
     map::get_resource_map,
+    mesh::list_mesh_apis,
     logs_backend::query_backend_logs,
     observability::discover_observability,
     prometheus::{probe_observability_backend, query_metric_range},
@@ -340,6 +341,7 @@ pub fn run() {
             list_pdbs,
             // v1.4.0 health
             list_api_presence,
+            list_mesh_apis,
             list_problems,
             list_node_capacity,
             // cert-manager

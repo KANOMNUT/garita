@@ -31,6 +31,16 @@ async fn yaml_preview_ok_conflict_invalid_then_apply() {
     assert_eq!(p.outcome, "conflict");
     let p = pods::preview_resource_yaml(ctx.clone(), n.clone(), "cm".into(), "orphan-cm".into(), "a: [".into()).await.unwrap();
     assert_eq!(p.outcome, "invalid");
+    // An empty document parses (as an empty object) and so reaches the server, which must refuse
+    // it: a replace with a nameless body must never be accepted. Dry run only, never a real save.
+    let p = pods::preview_resource_yaml(ctx.clone(), n.clone(), "cm".into(), "orphan-cm".into(), "".into()).await.unwrap();
+    println!("preview empty document: {} / {}", p.outcome, p.message);
+    assert_eq!(p.outcome, "rejected", "{}", p.message);
+    // ArgoCD Applications are read-only as YAML: the preview is unavailable, never a dry run.
+    let e = pods::preview_resource_yaml(ctx.clone(), n.clone(), "argocd".into(), "x".into(), "a: 1".into()).await.unwrap_err();
+    assert!(e.contains("unsupported resource type 'argocd'"), "{e}");
+    let e = pods::apply_resource_yaml(ctx.clone(), n.clone(), "application".into(), "x".into(), "a: 1".into()).await.unwrap_err();
+    assert!(e.contains("Unsupported resource type: application"), "{e}");
     pods::apply_resource_yaml(ctx.clone(), n.clone(), "cm".into(), "orphan-cm".into(), changed).await.unwrap();
     assert_eq!(ns.kubectl(&["get", "cm", "orphan-cm", "-o", "jsonpath={.data.k}"]).await.unwrap(), "v2");
     ns.cleanup().await;

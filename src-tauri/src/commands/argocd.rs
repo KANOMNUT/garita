@@ -6,7 +6,7 @@ use serde_json::json;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use super::utils::{age_from_timestamp, client_for_context, kind_to_plural, PRODUCT_NAME};
+use super::utils::{age_from_timestamp, client_for_context, PRODUCT_NAME};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct ArgoCdCommitInfo {
@@ -279,17 +279,20 @@ async fn k8s_resource_health(
     // PodDisruptionBudget, CRDs…) has no K8s runtime status — if ArgoCD reports it Synced
     // the resource exists, and Sync == OutOfSync / Missing is the channel that signals
     // drift or deletion for those types.
-    let needs_fetch = matches!(
-        (group, kind),
-        ("apps", "Deployment" | "StatefulSet" | "DaemonSet" | "ReplicaSet")
-        | ("autoscaling", "HorizontalPodAutoscaler")
-        | ("networking.k8s.io", "Ingress")
-        | ("batch", "Job")
-        | ("", "Pod" | "PersistentVolumeClaim" | "Service")
-    );
-    if !needs_fetch {
-        return "Healthy".to_string();
-    }
+    // The plural is literal for each of the ten kinds, so no discovery call is added per resource.
+    let plural = match (group, kind) {
+        ("apps", "Deployment") => "deployments",
+        ("apps", "StatefulSet") => "statefulsets",
+        ("apps", "DaemonSet") => "daemonsets",
+        ("apps", "ReplicaSet") => "replicasets",
+        ("autoscaling", "HorizontalPodAutoscaler") => "horizontalpodautoscalers",
+        ("networking.k8s.io", "Ingress") => "ingresses",
+        ("batch", "Job") => "jobs",
+        ("", "Pod") => "pods",
+        ("", "PersistentVolumeClaim") => "persistentvolumeclaims",
+        ("", "Service") => "services",
+        _ => return "Healthy".to_string(),
+    };
 
     let ver = if version.is_empty() { "v1" } else { version };
     let api_version = if group.is_empty() {
@@ -302,7 +305,7 @@ async fn k8s_resource_health(
         version: ver.to_string(),
         api_version,
         kind: kind.to_string(),
-        plural: kind_to_plural(kind),
+        plural: plural.to_string(),
     };
     let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), namespace, &ar);
     let Ok(obj) = api.get(name).await else { return "Missing".to_string() };

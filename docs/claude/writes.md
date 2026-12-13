@@ -30,6 +30,8 @@ Section names are grep targets (`CLAUDE.md`, Detailed docs).
 
 `ResourceCreator.tsx` (⌘N) calls `create_resource_from_yaml` (`resource_create.rs`), shows the result inline, auto-closes 2 s after success.
 
+**Plural and scope come from discovery (v2.5.0).** `create_resource_from_yaml` parses the YAML first (errors before it connects), then connects and calls `discovery::pinned_kind` once for the `ApiResource` and the scope; a discovery failure is `Failed to discover <apiVersion> <kind>: …` (the `apply_file.rs` text). `kind_to_plural` is deleted, so New on a custom resource list and a pasted YAML create now save at the right plural for irregular kinds (`ServiceEntry`, `AuthorizationPolicy`). The scope comes from `ApiCapabilities`, not from the YAML: a cluster-scoped kind uses `Api::all_with` and **ignores** a `metadata.namespace` in the body (the Journal logs `""`); a namespaced kind uses `Api::namespaced_with(metadata.namespace)`, and an empty `metadata.namespace` is `Missing required field: metadata.namespace` before anything is sent. There is no fallback to the context's namespace here (`apply_file.rs` has one; create keeps its explicit rule). A missing `apiVersion` still defaults to `v1`. Both changed cases failed at the server before. `live::create` proves the three cases on a real API server (dry run only).
+
 ## Universal Delete Button (v0.9.3)
 
 - Backend: one `delete_resource` in `pods.rs`, matching `resource_type` to a typed `Api` or `DynamicObject`. Unsupported kinds: `Err("delete_resource: unsupported resource type '<k>'")`.
@@ -111,7 +113,7 @@ get_resource_json  →  base (raw JSON; frozen to the first fetch per open sessi
 **RFC 7386 replaces arrays wholesale.** Edit targets (`containers`, `env`, `ports`, `rules`, `subjects`, `limits`) are arrays, so a form that rebuilds the array from its own state deletes sidecars, `volumeMounts`, `probes`, `securityContext`. Cloning the server array and changing one field closes it.
 
 - No `resourceVersion`: last-write-wins per field, like `kubectl patch`.
-- Never use `apply_resource_yaml` for form edits (typed whole-object replace). `patch_resource` is raw `serde_json::Value` end to end.
+- Never use `apply_resource_yaml` for form edits (whole-object replace). `patch_resource` is raw `serde_json::Value` end to end.
 - **Do NOT add element-wise array merge to `patch.ts`.**
 - Tests that guard whole-array replace must assert the **edited element's own** unmodelled fields (e.g. `applied.x[0].securityContext`), not only siblings. `applyMergePatch(orig, patch) deepEqual next` alone is circular. Mutation-test every new oracle.
 
@@ -142,7 +144,7 @@ Both channels can appear in one patch. ConfigMap is plain clone-and-mutate.
 
 `resource_edit.rs` uses `DynamicObject` + `ApiResource`. `gvk_for(resource_type) -> (group, version, kind, plural, namespaced)` is its only per-kind knowledge.
 
-- **`gvk_for` = "kinds `get_resource_json` / `patch_resource` can reach"**: every `get_resource_yaml` kind plus `argocd`, **except `argo-appsets` / `argo-projects`** (their version must come from `argo_api_resource` discovery; do not widen the hardcoded `v1alpha1`). Editability is decided only by `EDIT_FORM`. The `argocd` row's version is still hardcoded (Known Open Item). `preview_resource_yaml` also uses it, with a fallback for the two Argo kinds.
+- **`gvk_for` is the kind table of `get_resource_json` / `patch_resource` and, through `resolve_kind` (`pods.rs`), of the YAML tab (read, save, preview).** It lacks `argo-appsets` / `argo-projects` (their version must come from `argo_api_resource` discovery; do not widen the hardcoded `v1alpha1`), so `resolve_kind` adds those two in its fallback. Editability is decided only by `EDIT_FORM`. The `argocd` row's version is still hardcoded (Known Open Item).
 - `get_resource_json` returns the object **raw**: no filtering, no status stripping (any omission becomes a field the patch could clobber).
 - `patch_resource(…, patch, dry_run: Option<bool>)`.
 - The table's `namespaced` bool alone decides scope, never the caller. `require_namespace()` turns `""` into a readable error instead of a 404.
@@ -213,7 +215,7 @@ After one document in `Deserializer::from_str` fails, `.next()` **never returns 
 
 ### Other frozen rules
 
-- **Plural and scope come from discovery** (`kube::discovery::oneshot::pinned_kind`), never `kind_to_plural`.
+- **Plural and scope come from discovery** (`kube::discovery::oneshot::pinned_kind`), never a suffix rule (the old `kind_to_plural`, deleted in v2.5.0).
 - Never split on the literal `---` (appears inside block scalars/PEM).
 - `split_yaml_documents` is `pub(crate)`; `diff_manifests` / `index_manifest` in `helm.rs` also use it, with their own hang-not-fail test.
 - Document count obeys the bulk limit (G2); the dialog has the read-only block, typed cluster label and `mergeFromFileEquiv` note (never `kubectl apply`).
@@ -230,7 +232,11 @@ Both writes go through a **PREVIEW-GATE**: an `lg` `ConfirmModal` runs a server 
 
 ### One replace path
 
-`apply_resource_yaml` and `preview_resource_yaml` both call `replace_resource_yaml(client, namespace, target, name, yaml, dry_run, live_raw)` (`pods.rs`), where `target` is a `ReplaceTarget`: `Kind(&str)` for the per-kind arms, or `Custom { ar, namespaced }` for a custom resource (v2.4.1). The command bodies are shared too: `apply_replace` and `preview_replace` hold the save and the dry run, and the commands (`apply_resource_yaml`, `preview_resource_yaml`, `apply_custom_resource_yaml`, `preview_custom_resource_yaml`) call them, each adding only its own request checks, connection and log line. **The per-kind replace macros and the custom arm exist only in `replace_resource_yaml`**, so the preview validates exactly what Save does (`PostParams { dry_run: true, .. }`); a second replace function would be a second path. `ReplaceError::apply_message` keeps the old error strings (`Invalid YAML: …`, `Failed to apply <label>: …`, `Unsupported resource type: …`).
+`apply_resource_yaml` and `preview_resource_yaml` both call `replace_resource_yaml(client, namespace, target, name, yaml, dry_run)` (`pods.rs`), where `target` is a `ReplaceTarget`: `Kind(&str)` for a Garita kind string, or `Custom { ar, namespaced }` for a custom resource (v2.4.1). The command bodies are shared too: `apply_replace` and `preview_replace` hold the save and the dry run, and the commands (`apply_resource_yaml`, `preview_resource_yaml`, `apply_custom_resource_yaml`, `preview_custom_resource_yaml`) call them, each adding only its own request checks, connection and log line. **There is one replace arm, in `replace_resource_yaml`** (since v2.5.0 no per-kind typed macros exist), so the preview validates exactly what Save does (`PostParams { dry_run: true, .. }`); a second replace function would be a second path.
+
+**One dynamic arm, one kind table (v2.5.0).** The YAML read (`fetch_resource_yaml`), the save and the preview all resolve a kind string through `resolve_kind` (`pods.rs`): `gvk_for` (`resource_edit.rs`) plus the two ArgoCD kinds it lacks (`argo-appsets`, `argo-projects`, which keep the hardcoded `argoproj.io/v1alpha1` they always had). They read and write a `DynamicObject`, scoped by the table's namespaced flag (`scoped_api`), so **no typed `k8s-openapi` struct sits between the YAML and the server**: a replace removes every field the body omits, so a typed struct older than the server (fields added after the pinned `k8s-openapi` feature) would silently drop them. A kind missing from the table is `Unsupported resource type: …`, never a typed fallback. The test `every_old_fetch_and_replace_token_resolves_to_the_same_kind` pins every token the old per-kind arms accepted to its group, version, kind, plural and scope; a token it misses gets its row in `resolve_kind`'s fallback, not in `gvk_for`. Not fixed: `DynamicObject.metadata` is the typed `ObjectMeta`, so a `metadata.*` field newer than the pinned types still drops. `ReplaceError::apply_message` keeps the error strings (`Invalid YAML: …`, `Failed to apply <label>: …`, `Unsupported resource type: …`); the label is the lowercase kind for a Garita kind (`deployment`, `persistentvolumeclaim`, `kustomization`) and the CRD's own kind for a custom resource.
+
+Behaviour that changed with it: a YAML with a wrongly typed value (for example `replicas: "two"`) is no longer refused by the app ("Invalid YAML: …"); the server refuses it and the preview shows `rejected` with the server's text. A YAML that does not parse as one mapping is still `invalid`; an empty document now parses (as an object with nothing in it, pinned by the unit test `an_empty_document_parses_so_the_server_has_to_refuse_it`) and reaches the server, which refuses it: `make live` (kind v1.31.0, 2026-12-11) showed a dry-run preview of an empty document come back `rejected` with "the name of the object (orphan-cm based on URL) was undeterminable: name must be provided" (`yaml_preview_ok_conflict_invalid_then_apply`; the harness never sends an empty document as a real save). Every alias `gvk_for` holds is accepted by the read, the save and the preview alike (before v2.5.0 the save refused aliases the read and the preview accepted, such as `pvcs` and `deployments`), **except `argocd` and `application`**: those two are read-only as YAML. The read resolves them, but the save and the preview refuse them (`kind_is_read_only_yaml`, checked in `replace_resource_yaml` and in `live_api_resource`; the save says `Unsupported resource type: argocd`, the preview is unavailable). A whole-object replace of an ArgoCD Application would clear or rewrite its sync `.operation` and overwrite its `status`, and every ArgoCD write is a merge patch (the sync `.operation`, the refresh annotation, the guided form's `spec`), never a whole-object replace. Before v2.5.0 all three were unsupported. The guard covers the kind tokens only: an Application can still be replaced whole from the CRDs page (Instances on `applications.argoproj.io`, the `CustomResourcePanel` YAML Save, `apply_custom_resource_yaml` with `ReplaceTarget::Custom`); see `open-items.md`.
 
 ### `preview_resource_yaml` outcomes
 
@@ -238,8 +244,8 @@ Both writes go through a **PREVIEW-GATE**: an `lg` `ConfirmModal` runs a server 
 
 | `outcome` | When | `message` |
 |---|---|---|
-| `ok` | Dry run succeeded | `""`; `result` and `dropped_paths` filled |
-| `invalid` | YAML does not parse / deserialise | `Invalid YAML: …`; `live` null |
+| `ok` | Dry run succeeded | `""`; `result` filled, `dropped_paths` `[]` |
+| `invalid` | YAML does not parse as one object | `Invalid YAML: …`; `live` null |
 | `rejected` | API said no (non-409), **incl. a failed live GET** | `ae.message` verbatim |
 | `conflict` | 409, stale `resourceVersion` | `ae.message` verbatim |
 
@@ -247,9 +253,9 @@ Pure `classify_replace_error(code)`: 409 conflict, else rejected. **`Err` = prev
 
 ### `dropped_paths`
 
-The YAML tab deserialises into pinned `k8s-openapi` structs, so newer fields drop silently on save. Pure `dropped_paths(raw, typed)` lists sorted dotted paths (`[i]` for indices) non-empty in raw live but missing from its typed round-trip. Values null, `{}`, `[]` are ignored; objects recurse; arrays recurse by index; top-level `status` skipped; scalars not compared. `[]` for `DynamicObject` kinds (a custom resource is always one: the custom arm has no typed round-trip, so nothing is dropped) or a failed round-trip.
+**Always `[]` since v2.5.0.** The field stays in `YamlSavePreview` so the IPC shape is frozen (v1.3.1). Before v2.5.0 the YAML tab deserialised into pinned `k8s-openapi` structs and the preview listed the paths the typed round-trip would drop; the YAML read and the save now go through a `DynamicObject` (One replace path, above), so nothing is dropped and there is nothing to list. The backend code that computed the list (`dropped_paths`, `collect_dropped`, the typed round-trip) is deleted.
 
-Every dropped path is one the user did not edit (the editor is seeded from the typed fetch). The gate lists them with an acknowledgement ("Save and drop N fields"), offers "Open form" when `EDIT_FORM` has the kind, and `yamlSaveDiff` removes them from the live side (empty = absent). Cannot report unknown `metadata.*` fields (`ObjectMeta` is typed).
+The frontend's "Save and drop N fields" acknowledgement (`YamlSaveGate.tsx`, `diffRows.ts`, `types/k8s.ts`) is therefore unreachable: it never shows while `dropped_paths` is `[]`. It stays as dead frontend code until a later cleanup (named skip, `open-items.md`); do not re-add a Rust producer for it. Unknown `metadata.*` fields are still dropped by the typed `ObjectMeta`, and the preview cannot report them.
 
 ### Helm upgrade preview
 
@@ -274,7 +280,7 @@ Non-zero dry run exit: `Ok` + `rejected` with trimmed stderr, **except** a `frie
 The objects of a CRD (not a `SelectedResource` member; the reads, the host rule and `cr_request` are in `resource-types.md` → CRD instances and the custom resource panel) can be edited as YAML and deleted from `CustomResourcePanel.tsx`; the objects list has the row trash. There is no Compare, no Field managers and no guided form for them (`crd-instances` is in `EXCLUDED` in `resourceCompare.ts`; no `EDIT_FORM` entry).
 
 **YAML save goes through the same PREVIEW-GATE.** `YamlSaveGate` takes an optional `crd?: CRD`. When it is set, the gate's preview and save use `usePreviewCustomResourceYaml` / `useApplyCustomResource` with `{ context, crd, namespace, name, yaml }`, and `resourceType` is ignored (the panel passes `"crd-instances"`). Both hook pairs are called on every render and `crd` picks one. Everything else is unchanged: the states, the typed name for "Save without preview" after an `Err`, `replaceEquiv`, and `contextLabel` / `contextColor`. The panel passes `hasForm={false}` and a no-op `onOpenForm`.
-- `preview_custom_resource_yaml` and `apply_custom_resource_yaml` run `cr_request` first, then the one replace path (`ReplaceTarget::Custom`, above). The YAML is parsed as one document into a `DynamicObject` (never the multi-document iterator). An unparseable document is an `invalid` outcome, returned before the app connects. `dropped_paths` is always `[]`.
+- `preview_custom_resource_yaml` and `apply_custom_resource_yaml` run `cr_request` first, then the one replace path (`ReplaceTarget::Custom`, above). The YAML is parsed as one document into a `DynamicObject` (never the multi-document iterator). An unparseable document is an `invalid` outcome, returned before the app connects.
 - The apply error text uses the CRD's kind as its label (`Failed to apply Widget: …`); the built-in kinds' text is unchanged.
 - A CRD with a status subresource ignores `status` in a replace. The review already leaves `status` out of the comparison ("Ignored in the comparison: status, managed fields, …").
 - **The editor is seeded from the full YAML** (`useCustomResourceYaml`), never from the neat text; the neat query is off while editing.
@@ -339,9 +345,14 @@ Slot 6 of every write dialog (`kubectlEquivalent` prop, `KubectlEquivalent.tsx`)
 
 ## Rollout diff (v1.3.1)
 
-`RevisionInfo.template` (`workload_actions.rs`) = the ReplicaSet `spec.template` JSON with `pod-template-hash` stripped by `strip_pod_template_hash` (same as rollback), `null` when absent (`revision_template`, tested). Frontend: `RolloutHistory`, `RolloutDiffBody` (`WorkloadActions.tsx`), `utils/rolloutDiff.ts`.
+`RevisionInfo.template` (`workload_actions.rs`) = the ReplicaSet's raw `spec.template` JSON with `pod-template-hash` stripped by `strip_pod_template_hash`, `null` when absent (`revision_template`, tested). Since v2.5.0 the ReplicaSets are listed as `DynamicObject` (`metadata` typed, `spec` raw), so the template keeps every field the server holds, and `rollback_patch` builds the merge patch from the same `revision_template`: the rollout diff shows exactly what rollback writes (`rollout_diff_template_is_what_rollback_patches`). Frontend: `RolloutHistory`, `RolloutDiffBody` (`WorkloadActions.tsx`), `utils/rolloutDiff.ts`.
 
 - Rollback confirm is `lg`, **non-destructive**, diffing the current Deployment template (`get_resource_json("deploy")`, hash stripped) against the revision. **The diff informs, never gates**: a failed read shows a notice; rollback stays available.
 - Each history row has a read-only **Compare** with a "Roll back to this revision…" link. Read-only mode disables Rollback and the link; Compare stays (no kubectl equivalent, no guardrail).
 - Rollback restores the pod template only.
 - `rollback_deployment` strips `pod-template-hash` before the merge patch (`kubectl rollout undo` parity; otherwise a duplicate ReplicaSet appears).
+- Named skip, not a regression: a merge patch cannot remove keys the revision lacks, so a key the current template has and the revision does not (a field added since) survives a rollback; `kubectl rollout undo` replaces `/spec/template`. Merge-patch replaces arrays whole, so `containers[]`, `initContainers[]` and `volumes[]` arrive exactly as the revision had them.
+
+## Run now (`trigger_cronjob`)
+
+`trigger_cronjob` reads the CronJob as a `DynamicObject` and creates the Job from its raw `spec.jobTemplate.spec` (`manual_job`, pure, tested), so the manual Job carries every field the scheduled Jobs do, including ones newer than the pinned `k8s-openapi` types. The Job is named `<cronjob, first 48 chars>-manual-<unix seconds mod 1,000,000>` and carries only the annotation `cronjob.kubernetes.io/instantiate: manual`. A CronJob with no object `jobTemplate.spec` is `Failed to create job: CronJob has no jobTemplate.spec`. Named skip: `kubectl create job --from` also copies the template's labels and annotations and sets an owner reference; Run now does neither (`open-items.md`). Live coverage: `run_now_creates_a_job_from_the_cronjob_template` (`live/workloads.rs`). The raw read uses `get` and `pointer` only (panic-free on server JSON, `panic = "abort"`).

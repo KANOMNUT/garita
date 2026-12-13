@@ -1,5 +1,5 @@
 {
-  "covers_up_to": "1.34",
+  "covers_up_to": "1.37",
   "entries": [
     { "group": "extensions", "version": "v1beta1", "kind": "Ingress", "deprecated_in": "1.14", "removed_in": "1.22", "replacement": "networking.k8s.io/v1" },
     { "group": "extensions", "version": "v1beta1", "kind": "Deployment", "deprecated_in": "1.9", "removed_in": "1.16", "replacement": "apps/v1" },

@@ -43,7 +43,12 @@ import {
 } from "./components/ResourceViews";
 import type { ClusterAccess, CustomResourceSelection, MapKind, Pod, ResourceType, SelectedResource, CRD } from "./types/k8s";
 import { sameCustomResource } from "./utils/crds";
-import { RESOURCE_QUERY_KEY, HEALTH_QUERY_KEY, HEALTH_PAGES, type HealthPage, type MainView } from "./utils/resourceQueryKey";
+import {
+  RESOURCE_QUERY_KEY, HEALTH_QUERY_KEY, HEALTH_PAGES, MESH_PAGES, MESH_QUERY_KEY,
+  type HealthPage, type MainView, type MeshKindOrigin, type MeshPage,
+} from "./utils/resourceQueryKey";
+import type { RouteFilter } from "./utils/mesh";
+import { MeshView } from "./components/mesh/MeshView";
 import { ProblemsPage } from "./components/health/ProblemsPage";
 import { savedSearchKey } from "./utils/savedSearches";
 import { proxyLabel } from "./utils/proxyLabel";
@@ -186,6 +191,15 @@ function AppInner() {
   // Health pages (A-6) are mainView "health" + a page, never ResourceType members (T4-9).
   const [mainView, setMainView] = useState<MainView>("resources");
   const [healthPage, setHealthPage] = useState<HealthPage>("problems");
+  // Service mesh pages (v2.5.0) are mainView "mesh" + a page, never ResourceType members (like the Health pages).
+  const [meshPage, setMeshPage] = useState<MeshPage>("overview");
+  // The mesh page the objects list (crd-instances) was opened from, or null: the CRDs page and a CRD panel's "Show instances". It decides
+  // which Sidebar row is lit and where Back goes. Set before activeResource changes (like crdTarget); an effect clears it when the list is left.
+  const [crdOrigin, setCrdOrigin] = useState<MeshKindOrigin | null>(null);
+  // crd.name of the kind row to refocus when Back lands on a mesh page; the page clears it once it has moved focus.
+  const [meshFocus, setMeshFocus] = useState<string | null>(null);
+  // The HTTPRoutes route-type filter. Never remembered: every navigation (setActiveResource) resets it; the Overview's "Mesh routes" row sets "mesh" right after.
+  const [routeFilter, setRouteFilter] = useState<RouteFilter>("all");
   const [search, setSearch] = useState("");
   // #18: the object the Map page is narrowed to; scoped to its namespace so a picker change drops it.
   const [mapMode, setMapMode] = useState<MapMode>("resources");
@@ -203,6 +217,8 @@ function AppInner() {
     // A Health / Journal / Who can filter is not a resource search: drop it, or re-picking the resource
     // that is already active (no effect fires) would keep filtering the list by it.
     if (mainView !== "resources") setSearch("");
+    // Opening HTTPRoutes always starts on "All routes"; the Overview's Mesh routes row sets "mesh" after this call.
+    setRouteFilter("all");
     setMainView("resources");
     setActiveResourceRaw(r);
   }, [mainView]);
@@ -223,6 +239,7 @@ function AppInner() {
   const openCrdInstances = useCallback((crd: CRD) => {
     setSelectedResource(null);
     setCrdTarget(crd);
+    setCrdOrigin(null);
     setActiveResource("crd-instances");
   }, [setActiveResource]);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -301,6 +318,11 @@ function AppInner() {
       qc.invalidateQueries({ queryKey: ["journal"] });
     } else if (mainView === "whocan") {
       qc.invalidateQueries({ queryKey: ["who-can", currentContext] });
+    } else if (mainView === "mesh") {
+      // Detection, plus what the enrollment card and the Overview's mesh route count read.
+      qc.invalidateQueries({ queryKey: [MESH_QUERY_KEY, currentContext] });
+      qc.invalidateQueries({ queryKey: ["namespaces", currentContext] });
+      qc.invalidateQueries({ queryKey: ["httproutes", currentContext] });
     } else if (mainView !== "resources") {
       return; // Settings must not fall into the active-resource branch (P8).
     } else if (activeResource === "pods") {
@@ -322,6 +344,8 @@ function AppInner() {
     ? ["journal"]
     : mainView === "whocan"
     ? ["who-can", currentContext]
+    : mainView === "mesh"
+    ? [MESH_QUERY_KEY, currentContext]
     : activeResource === "pods"
     ? ["pods", currentContext, namespace]
     : [RESOURCE_QUERY_KEY[activeResource] ?? "", currentContext];
@@ -337,7 +361,7 @@ function AppInner() {
     // §4.5: cleared when activeResource changes away from "crd-instances" —
     // set *before* this effect runs (see openCrdInstances), so
     // this only ever clears it, never races the set.
-    if (activeResource !== "crd-instances") setCrdTarget(null);
+    if (activeResource !== "crd-instances") { setCrdTarget(null); setCrdOrigin(null); }
     if (navigateSearchRef.current !== null) {
       setSearch(navigateSearchRef.current);
       navigateSearchRef.current = null;
@@ -414,6 +438,47 @@ function AppInner() {
     setHealthPage("map");
     setMainView("health");
   }, [currentContext]);
+  // Service mesh navigation. openMesh clears the origin (UX 27 4.4 rule 6); the mesh pages are not scoped by the namespace picker.
+  const openMesh = useCallback((page: MeshPage) => {
+    setSearch("");
+    setCrdOrigin(null);
+    setMeshFocus(null);
+    setMeshPage(page);
+    setMainView("mesh");
+  }, []);
+  // A kind row on a mesh page: crdTarget, then the origin, then the view, so the effect on activeResource only ever keeps them.
+  // The mesh page's "Filter kinds" text is not a search of the objects: cleared, since activeResource may not change.
+  const openMeshKind = useCallback((page: MeshKindOrigin, crd: CRD) => {
+    setSelectedResource(null);
+    setSelectedCr(null);
+    setSearch("");
+    setCrdTarget(crd);
+    setCrdOrigin(page);
+    setActiveResource("crd-instances");
+  }, [setActiveResource]);
+  // Back from a mesh objects list: the origin clears on arrival, and the page refocuses the kind row that opened the list.
+  const backToMesh = useCallback((page: MeshKindOrigin) => {
+    setSelectedCr(null);
+    setSearch("");
+    setCrdOrigin(null);
+    setMeshFocus(crdTarget?.name ?? null);
+    setMeshPage(page);
+    setMainView("mesh");
+  }, [crdTarget]);
+  // The Overview's "Mesh routes" row and the mesh pages' "Open in HTTPRoutes": Networking, with Mesh routes pressed.
+  // The count it opens is cluster-wide, so the list is too: the picker moves to All namespaces (the existing setter, no new state).
+  const openMeshRoutes = useCallback(() => {
+    setActiveResource("httproute");
+    setNamespace("all");
+    setRouteFilter("mesh");
+  }, [setActiveResource]);
+  // "Open CRDs" from the mesh pages, optionally with the search prefilled. Already on the CRDs page (hidden): set the search here,
+  // because no effect fires and a pending navigateSearchRef would wait for the next, unrelated, navigation.
+  const openCrdsPage = useCallback((query = "") => {
+    if (activeResource === "crd") { setActiveResource("crd"); setSearch(query); return; }
+    navigateSearchRef.current = query || null;
+    setActiveResource("crd");
+  }, [activeResource, setActiveResource]);
   const openWhoCan = useCallback(() => {
     setSearch("");
     setMainView("whocan");
@@ -447,6 +512,10 @@ function AppInner() {
   const settingsActions: PaletteAction[] = [
     ...(Object.keys(HEALTH_PAGES) as HealthPage[]).map((p): PaletteAction => ({
       id: `health-${p}`, label: HEALTH_PAGES[p].label, section: "Health", run: () => openHealth(p),
+    })),
+    ...(Object.keys(MESH_PAGES) as MeshPage[]).map((p): PaletteAction => ({
+      id: `mesh-${p}`, label: `Service mesh: ${MESH_PAGES[p].label}`, section: "Service mesh",
+      keywords: "istio linkerd cilium envoy sidecar gamma consul kuma mesh", run: () => openMesh(p),
     })),
     { id: "netpol-map", label: "Network policies (approximation)", section: "Health", keywords: "netpol networkpolicy map traffic", run: () => openNetpol() },
     { id: "settings", label: "Settings", section: "App", run: () => setMainView("settings") },
@@ -617,6 +686,8 @@ function AppInner() {
           active={mainView !== "resources" ? ("" as ResourceType) : activeResource}
           healthActive={mainView === "health" ? healthPage : null}
           onOpenHealth={openHealth}
+          meshActive={mainView === "mesh" ? meshPage : mainView === "resources" && activeResource === "crd-instances" ? crdOrigin : null}
+          onOpenMesh={openMesh}
           setActive={setActiveResource}
           onOpenSettings={() => setMainView("settings")}
           onOpenUpdates={openUpdates}
@@ -636,6 +707,7 @@ function AppInner() {
             activeResource={activeResource}
             mainView={mainView}
             healthPage={healthPage}
+            meshPage={meshPage}
             crdNamespaced={crdTarget?.scope === "Namespaced"}
             savedSearchKey={savedSearchKey(activeResource, crdTarget?.name)}
             savedSearchLabel={activeResource === "crd-instances" ? crdTarget?.name : undefined}
@@ -678,6 +750,22 @@ function AppInner() {
             <SettingsView section={settingsSection} onSectionChange={setSettingsSection} onOpenSwitcher={() => setSwitcherOpen(true)} focusUpdates={focusUpdates} />
           )}
           {mainView === "journal" && <JournalPage search={search} onClearSearch={() => setSearch("")} />}
+          {/* Mounted only while selected, and keyed on the context so a switch re-detects and closes every disclosure. */}
+          {mainView === "mesh" && (
+            <MeshView
+              key={currentContext}
+              context={currentContext}
+              page={meshPage}
+              search={search}
+              focusKey={meshFocus}
+              onFocused={() => setMeshFocus(null)}
+              onOpenPage={openMesh}
+              onOpenKind={openMeshKind}
+              onOpenRoutes={openMeshRoutes}
+              onOpenCrds={openCrdsPage}
+              onOpenResource={setActiveResource}
+            />
+          )}
           {/* Hidden mount: the form and the last result survive leaving; the query runs only while visible. */}
           <WhoCanPage context={currentContext} visible={mainView === "whocan"} search={search} onOpen={openObject} />
           {/* Hidden mount (Q3): filters and expansion survive leaving; the query runs only while visible. */}
@@ -912,6 +1000,7 @@ function AppInner() {
               )}
               {activeResource === "httproute" && (
                 <HttpRouteView context={currentContext} namespace={namespace} search={search}
+                  routeFilter={routeFilter} onRouteFilter={setRouteFilter}
                   selectedKey={selectedResource?.kind === "httproute" ? `${selectedResource.item.namespace}/${selectedResource.item.name}` : null}
                   onSelect={(item) => setSelectedResource({ kind: "httproute", item, ns: item.namespace })} />
               )}
@@ -963,7 +1052,8 @@ function AppInner() {
               {activeResource === "crd-instances" && (
                 crdTarget ? (
                   <CRDInstanceView context={currentContext} crd={crdTarget} namespace={namespace} search={search}
-                    onBack={() => setActiveResource("crd")}
+                    origin={crdOrigin}
+                    onBack={crdOrigin ? () => backToMesh(crdOrigin) : () => setActiveResource("crd")}
                     selectedKey={selectedCr ? `${selectedCr.item.namespace}/${selectedCr.item.name}` : null}
                     onSelect={(item) => setSelectedCr({ crd: crdTarget, item })}
                     onRequestDelete={(item) => setCrToDelete({ crd: crdTarget, item })} />
@@ -974,13 +1064,15 @@ function AppInner() {
                   // area renders nothing.
                   <div className="py-16 flex flex-col items-center gap-3">
                     <Boxes size={32} className="text-dim" />
-                    <p className="text-[13px] text-mute">Pick a CRD on the CRDs page to see its objects.</p>
+                    <p className="text-[13px] text-mute">
+                      {crdOrigin ? `Pick a kind on the ${MESH_PAGES[crdOrigin].label} page to see its objects.` : "Pick a CRD on the CRDs page to see its objects."}
+                    </p>
                     <button
                       type="button"
-                      onClick={() => setActiveResource("crd")}
+                      onClick={() => (crdOrigin ? openMesh(crdOrigin) : setActiveResource("crd"))}
                       className="h-8 px-4 rounded-md bg-accent/15 ring-1 ring-accent/30 text-accent text-[12px] hover:bg-accent/25 outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70"
                     >
-                      Open CRDs
+                      {crdOrigin ? `Open ${MESH_PAGES[crdOrigin].label}` : "Open CRDs"}
                     </button>
                   </div>
                 )

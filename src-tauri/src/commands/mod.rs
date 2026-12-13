@@ -23,6 +23,7 @@ pub mod kubeconfig;
 pub mod launcher;
 pub mod logs_backend;
 pub mod map;
+pub mod mesh;
 pub mod migrate;
 pub mod namespaces;
 pub mod observability;

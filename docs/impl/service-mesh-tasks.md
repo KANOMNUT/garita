@@ -2,7 +2,55 @@
 
 **Status:** FROZEN 2026-12-10 (Addendum A). **Version:** v2.4.2 kube bump first; P1 + M1 + M2 v2.5.0; P2 v2.6.0 (A.7). **Branch:** `docs/k8s-1.36-1.38-and-mesh`. **Owner:** tech-lead.
 
-**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
+**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum K0 > Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
+
+---
+
+## Addendum K0 (2026-12-11)
+
+Kickoff audit of A.3 to A.8 against `0b09b2e` (v2.4.2 merged: kube 5.3, k8s-openapi 0.29 `v1_37`) and the kube-client 5.3.0 source. **This addendum wins over Addendum A.** Every A.3 to A.8 claim not named here was checked and holds. The R-M corrections (M1, M2) are in `docs/impl/k8s-1.36-1.38-support.md` section 11, "K0 corrections".
+
+### K0.1 Contract (A.3)
+
+1. **`presence.rs` reuse needs a wider type.** `GroupLookup::Served` carries only plural names per version (`presence.rs:31-60`); a `MeshResource` also needs the kind and the scope. R1 widens it to `Served(Vec<(String, Vec<ServedResource>)>)` with `pub(crate) struct ServedResource { plural: String, kind: String, namespaced: bool }`, filled from `versioned_resources` (`ApiResource.plural`, `ApiResource.kind`, `ApiCapabilities.scope`). `presence_state` compares `plural`; the `served()` helper in `presence::tests` follows. `GroupLookup`, `ServedResource` and `lookup_from` become `pub(crate)`. Reason: one place keeps deciding `MissingApiGroup` (absent) versus any other error (unknown).
+2. **Discovery call count.** "One `Client::list_api_groups()` call" is true only for the match step. Each `discovery::group` lists `/apis` again (kube-client 5.3 `discovery/oneshot.rs:40`), and `ApiGroup::query_apis` is `pub(crate)`, so the first list cannot be reused. Accepted, as `list_api_presence` already does; the 5 min `staleTime` bounds it. `Discovery::run` is not a substitute: one failed group fails the whole run, which breaks the per-row `unknown` rule. Subresources need no code: kube's parser leaves them out of `versioned_resources`.
+3. **`NamespaceRow.annotations`, Rust side (frozen).** `pub annotations: BTreeMap<String, String>` beside `labels` in `namespaces.rs`: `metadata.annotations` minus `kubectl.kubernetes.io/last-applied-configuration`, `{}` when absent. The serialised-names test (`namespaces.rs:185`) gains `"annotations"`. The command is `list_namespace_rows` (`namespaces.rs:68`), not `list_namespaces` as A.3 says; no signature change. TS stays as A.3 (`annotations: Record<string, string>`). The enrollment card and the Overview read it through the existing `useNamespaceRows` (same `["namespaces", ctx]` key): no new query.
+4. **`MESH_QUERY_KEY`** is the string `"mesh-apis"`, like the `HEALTH_QUERY_KEY` values; the query key is `[MESH_QUERY_KEY, ctx]`. `MainView` is in `src/utils/resourceQueryKey.ts:57`.
+5. **Sidebar CRDs row.** The Sidebar has no `crdOrigin`, and `App.tsx:617` passes `active = ""` off the resources view. The rule is `active === "crd" || (active === "crd-instances" && !meshActive)`: `meshActive` already carries the origin on `crd-instances` (UX 4.1). No new prop.
+6. **T3-8 create rule (frozen; "as apply_file.rs does" was ambiguous).** `create_resource_from_yaml` parses first (unchanged errors, before connecting), then connects and calls `discovery::pinned_kind` for the `ApiResource` and the scope. A discovery failure is `Err("Failed to discover {apiVersion} {kind}: {e}")`, the `apply_file.rs` text. The URL scope comes from `ApiCapabilities.scope`: cluster-scoped uses `Api::all_with` and ignores a `metadata.namespace` in the YAML (the Journal logs `""`); namespaced uses `Api::namespaced_with(metadata.namespace)`, and an empty `metadata.namespace` returns `Err("Missing required field: metadata.namespace")` before the POST. There is no fallback to the context's namespace (`apply_file::parse_doc` has one; create keeps its explicit rule). A missing `apiVersion` keeps today's `"v1"` default. Both changed cases failed at the server before, so nothing that worked changes; `writes.md` and the CHANGELOG Fixed line say so. That the API server accepts a cluster-scoped create whose body carries a `metadata.namespace` is expected, not observed: R1's live test (K0.3) proves it. If the server refuses it, create strips `metadata.namespace` from the body for a cluster-scoped kind, and the CHANGELOG line says that instead.
+
+### K0.2 Gates (A.8)
+
+- The plural gate is `grep -rn "kind_to_plural(" src-tauri/src` returns nothing (with the parenthesis). The comment mentions at `apply_file.rs:11` and `pods.rs:1540` are history and may stay; the bare-name grep would force edits outside R1's files.
+
+### K0.3 Ownership and order (A.5, A.7)
+
+- **F1 depends only on A.3 and this addendum, and shares no file with R-M or R1**, so it may start before R-M. R1 still runs after R-M is committed: both own `docs/claude/writes.md`, and two Rust tasks would share one compiling tree and one `target/`. One-way dependencies: R-M before R1; F1's end-to-end check after R1; no Rust task waits for F1.
+- **R1** owns `presence.rs` for K0.1 item 1 (already in A.4). R1 also owns `src-tauri/src/live/create.rs` (new), `src-tauri/src/live/mod.rs` (`mod create;`) and `docs/claude/live-verification.md` (its row): create has no live coverage and K0.1 item 6 changes every create. The test is dry run only: a namespaced ConfigMap; a cluster-scoped kind with a stray `metadata.namespace`; a namespaced kind with no namespace gives the new error. R-M edits `live-verification.md` first (wave 0). R1's `docs/claude/resource-types.md` task includes rewriting the "Entry" paragraph (`resource-types.md:173`: the CRDs row active on both views, the single fallback sentence) from A.3 and UX 4.4, because F1's change makes it stale and R1 owns the file.
+- **F1** also owns `src/utils/namespaces.test.ts`: its `row()` fixture builds a full `NamespaceRow`, and `npm run build` type-checks tests, so it needs `annotations: {}`.
+
+### K0.4 UX doc 27 amendments
+
+- 4.1, TopBar breadcrumb with a mesh origin: void. Both origins read `custom resources` (`kindToResourceType.ts:43`); A.3 gives the TopBar no CRD input. The acceptance does not check it.
+- The rest of the frozen P1 scope stands. A polish item the user cuts is added here together with the section 14 check it voids.
+
+### K0.5 Hard rules re-checked for P1
+
+No `ResourceType` is added, so the five per-kind tables, `CLUSTER_SCOPED_KINDS` and `viewHidesNamespacePicker` are untouched; mesh pages hide the picker through `mainView`, as the app views do (`TopBar.tsx:75-76`). No write command is added; `create_resource_from_yaml` stays behind `invokeWrite` (`useResources.ts:1513`). Every mesh-kind read and write goes through the existing custom resource commands, so `cr_request` runs first, and no mesh group is empty. `Patch::Strategic` stays one hit (`pods.rs:736`). No Secret data: namespace annotations lose the last-applied annotation, and no mesh view reads a Secret. P1 adds no write UI, so no "Apply" string. A new command needs only `commands/mod.rs` and `lib.rs`: `build.rs` declares no app manifest.
+
+### K0.6 Dependencies and security review
+
+- v2.5.0 changes no dependency. `cargo deny check advisories` passes at `0b09b2e`. Dependabot #23 and #24 were closed as superseded on 2026-12-11. Their successor #27 fails `tauri build` until the npm plugin pins move with it ("Found version mismatched Tauri packages"); #25 changes workflows only. Neither lands before wave 0, and neither is in v2.5.0 unless the user says so (ledger).
+- **No security-engineer gate for this diff:** it adds no write command, capability, credential path or Secret path, and no dependency. M1 changes how a replace is serialised, not who may do it, and the Secret YAML read stays the same command behind the same reveal. If a dependency PR (#27 bumps the updater plugin, a hard-rule area) or any `Cargo.lock` change joins the diff, a security-engineer reviews it before the release commit.
+
+### K0.7 User decisions (v2.5.0 run, 2026-12-11 to 2026-12-13)
+
+- **U-K1, 1.38 deprecations:** (a). v2.5.0 ships `covers_up_to = 1.37`. On 2026-12-13 the user chose to release before 1.38 GA (planned 2026-12-16), so M2b did not run; the 1.38 pass moves to the next release.
+- **U-K2, Dependabot:** (a). No dependency PR in v2.5.0. After the release, one deps chore on `main`: #27 with the matching npm pins, `THIRD_PARTY_LICENSES` and a security-engineer check of the updater bump; #25 once its CI can run.
+- **U-K4, P1 polish:** (a). The frozen P1 scope shipped, polish included.
+- **FB1-2, ArgoCD Application replace from the CRDs page** (pre-existing since v2.4.1, found in review): documented only (`docs/claude/writes.md`, `docs/claude/open-items.md`). The YAML save and preview of the `argocd` / `application` kind tokens are refused since v2.5.0; the `ReplaceTarget::Custom` route stays open.
+- **U29 S2, Mesh routes link:** option (a), the link opens HTTPRoutes at All namespaces (main-session default, UX-recommended).
+- **Release commit:** carries `[skip ci]`, like every commit of the run.
 
 ---
 

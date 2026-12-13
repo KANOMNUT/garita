@@ -1,16 +1,16 @@
 //! Guided-edit backend: two generic commands driven by one GVK table.
 //!
-//! **Since v1.3.1 the table means "kinds `get_resource_json` / `patch_resource` can reach"**: it covers
-//! every kind that has a `get_resource_yaml` arm (except `argo-appsets` / `argo-projects`, whose
-//! version must come from runtime discovery). Editability is decided only by the frontend's
-//! `EDIT_FORM`.
+//! **Since v1.3.1 the table means "kinds `get_resource_json` / `patch_resource` can reach"**, and
+//! since v2.5.0 it is also the table behind the YAML tab: `pods.rs` resolves a kind string for
+//! `get_resource_yaml`, `apply_resource_yaml` and `preview_resource_yaml` through
+//! `pods::resolve_kind`, which is this table plus the two ArgoCD kinds (`argo-appsets`,
+//! `argo-projects`) that it deliberately lacks, because their version must come from runtime
+//! discovery. Editability is decided only by the frontend's `EDIT_FORM`.
 //!
 //! See `docs/plan-guided-edit.md` §3 for the frozen contract. Mirrors the
-//! `DynamicObject` + `ApiResource` precedent in `resource_create.rs` rather than
-//! the 35-arm per-kind matches in `pods.rs` (`get_resource_yaml` /
-//! `apply_resource_yaml` / `delete_resource`) — those three stay untouched;
-//! consolidating them onto this table is a future cleanup, not done here to
-//! avoid unrelated risk in an already-large feature.
+//! `DynamicObject` + `ApiResource` precedent in `resource_create.rs`. `delete_resource` in
+//! `pods.rs` still has its own per-kind arms (a separate table); only the YAML read and write
+//! were consolidated onto this one.
 
 use kube::{
     api::{Api, ApiResource, DynamicObject, Patch, PatchParams},
@@ -23,8 +23,8 @@ use super::utils::client_for_context;
 ///
 /// The ONLY per-kind knowledge in this file. Adding an editable kind = one row.
 /// Versions are copied from wherever they already ship elsewhere in the
-/// codebase (`pods.rs`'s `get_resource_yaml`/`apply_resource_yaml`/`delete_resource`
-/// arms, `argocd.rs`) rather than invented — see plan §"Which kinds the table
+/// codebase (`argocd.rs`, and the per-kind literals `pods.rs` used before v2.5.0) rather than
+/// invented — see plan §"Which kinds the table
 /// must cover".
 pub(crate) fn gvk_for(
     resource_type: &str,
@@ -74,11 +74,12 @@ pub(crate) fn gvk_for(
         "flux-hr" | "helmrelease" => {
             ("helm.toolkit.fluxcd.io", "v2", "HelmRelease", "helmreleases", true)
         }
-        // ── v1.3.1 widening: every kind with a `get_resource_yaml` arm (except
+        // ── v1.3.1 widening: every kind the YAML tab served at the time (except
         // argo-appsets / argo-projects, whose version must come from `argo_api_resource`
-        // runtime discovery). Versions copied from the typed imports / ApiResource literals in
-        // `pods.rs`. `get_resource_json` / `patch_resource` can now REACH these kinds; whether
-        // one is EDITABLE is decided only by the frontend's `EDIT_FORM`.
+        // runtime discovery; `pods::resolve_kind` adds those two). Versions copied from the typed
+        // imports / ApiResource literals in `pods.rs`. `get_resource_json` / `patch_resource` can
+        // now REACH these kinds; whether one is EDITABLE is decided only by the frontend's
+        // `EDIT_FORM`.
         "pods" | "pod" => ("", "v1", "Pod", "pods", true),
         "jobs" | "job" => ("batch", "v1", "Job", "jobs", true),
         "hpa" | "horizontalpodautoscaler" => (
