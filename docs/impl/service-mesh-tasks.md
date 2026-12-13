@@ -2,7 +2,123 @@
 
 **Status:** FROZEN 2026-12-10 (Addendum A). **Version:** v2.4.2 kube bump first; P1 + M1 + M2 v2.5.0; P2 v2.6.0 (A.7). **Branch:** `docs/k8s-1.36-1.38-and-mesh`. **Owner:** tech-lead.
 
-**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum K0 > Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
+**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum K1 > Addendum K0 > Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
+
+---
+
+## Addendum K1 (2026-12-13)
+
+Kickoff audit of the P2 parts (A.3 "P2", A.4 P2, A.5 waves 3 and 4, A.6 P2, A.8 P2, A.9; brief sections 3, 4.8, 5 "P2 writes (sketch)", 6; UX doc 27 section 9 and the form checks of section 14) against `feat/v2.6.0` at `d884ecd` (v2.5.0 `0b0d300` plus a docs-only merge). **This addendum wins over Addendum K0 and Addendum A.** Every P2 claim not named here was checked and holds. The claim table with file:line evidence is in `.claude/checkpoints/feat-v2.6.0/K1-tech-lead.md`.
+
+### K1.1 Rust contract (frozen; R2)
+
+Two new commands in `commands/crds.rs`, registered in `lib.rs` (the `crds::{…}` import and `generate_handler!`; `build.rs` declares no app manifest, so nothing else). Both take the eight flat fields of the v2.4.1 commands and call `cr_request` first, before `client_for_context`.
+
+```rust
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // flat CRD fields, as the v2.4.1 six
+pub async fn get_custom_resource_json(
+    context: String, group: String, version: String, kind: String, plural: String,
+    scope: String, namespace: String, name: String,
+) -> Result<serde_json::Value, String>;
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn patch_custom_resource(
+    context: String, group: String, version: String, kind: String, plural: String,
+    scope: String, namespace: String, name: String,
+    patch: serde_json::Value, dry_run: Option<bool>,
+) -> Result<String, String>;
+```
+
+- **`get_custom_resource_json`** returns the object **raw**, as `get_resource_json` does: `serde_json::to_value(&DynamicObject)`, no filtering, no status stripping, no neat. Errors: `Failed to connect: {e}`, `Failed to get {kind}: {e}` (**a 404 is an `Err`**, like `get_resource_json` and the YAML reads; `ResourceEditor` already shows `liveError`), `Failed to serialize {kind}: {e}`. No `log_read` (like `get_custom_resource`).
+- **`patch_custom_resource`** sends `Patch::Merge(&patch)` with `PatchParams { dry_run: dry_run.unwrap_or(false), ..Default::default() }`. No field manager, no SSA, no strategic merge: `grep -rn "Patch::Strategic" src-tauri/src` stays one hit (`pods.rs:734`). Ok strings are `patch_resource`'s, because `ResourceEditor` treats a dry-run reply without "dry run" as a real write: `{kind}/{name} would be patched (dry run)` and `{kind}/{name} patched`. Error: `Failed to patch {kind}: {e}`.
+- **Journal.** `log_write(&context, "patch", &cr_journal_kind(&plural, &group), &namespace, &name, Some(&patch), &result)` on **every attempt that is not a dry run, failures and `cr_request` refusals included** (the body runs in an `async` block, as `apply_custom_resource_yaml` does). A dry run is not logged (as `patch_resource`).
+- **Tests.** `assert_six_refuse` covers all eight commands: both new ones refuse an empty group and `x/../../api` before connecting. No other unit test is needed (no new pure logic).
+- **Parameters.** `dry_run` is `Option<bool>` (hard rule). `patch` is required (a new command with one caller).
+
+| Rust param | JS arg | `get_custom_resource_json` | `patch_custom_resource` |
+|---|---|---|---|
+| `context: String` | `context` | yes | yes |
+| `group: String` | `group` (from `crdRef(crd)`) | yes | yes |
+| `version: String` | `version` (`crdRef` = `crdReadVersion(crd)`) | yes | yes |
+| `kind: String` | `kind` | yes | yes |
+| `plural: String` | `plural` | yes | yes |
+| `scope: String` | `scope` (`"Namespaced"` / `"Cluster"`) | yes | yes |
+| `namespace: String` | `namespace` (`""` for a cluster-scoped object) | yes | yes |
+| `name: String` | `name` | yes | yes |
+| `patch: serde_json::Value` | `patch` | no | yes |
+| `dry_run: Option<bool>` | `dryRun` | no | yes |
+| returns | | `serde_json::Value` (TS `Record<string, any>`) | `String` |
+
+### K1.2 Frontend contract (frozen; F2)
+
+- **Hooks** (`useResources.ts`):
+  - `useCustomResourceJson(context: string, crd: CRD | null, namespace: string, name: string, enabled: boolean)`: key `["resource-json", "cr", context, crd?.name, crdReadVersion(crd), namespace, name]`, `invoke<Record<string, any>>("get_custom_resource_json", { context, ...crdRef(crd!), namespace, name })`, `enabled: enabled && !!context && !!crd && !!name`, `staleTime: 0`, `retry: false` (as `useResourceJson`).
+  - `usePatchCustomResource()`: variables `{ context: string; crd: CRD; namespace: string; name: string; patch: Record<string, any>; dryRun?: boolean }`, `invokeWrite<string>("patch_custom_resource", { context, ...crdRef(crd), namespace, name, patch, dryRun })`. `onSuccess`: return on `dryRun`; else invalidate `["crd-resources", context]`, `["custom-resource", context]`, `["resource-yaml"]` and `["resource-json", "cr", context]`.
+  - `useCustomResourcePermissions` returns `{ canDelete, canUpdate, canCreate }`: a third check, verb `create`, with the same namespace and fail-open rules. `crDeniedReason(verb: "delete" | "update" | "create", plural, namespace)`; `crds.test.ts` gains the `create` sentence.
+- **`writeBackstop.test.ts` needs no edit** (A.3 and A.8 said "added to"): it has no command list; it matches every `invoke` / `invokeWrite` call by the `WRITE_VERBS` regex, which already holds `patch_`. The gate is that the test passes with `usePatchCustomResource` on `invokeWrite`; `get_custom_resource_json` is a read (`get_`) and stays on `invoke`.
+- **`ResourceCreator` gets `crd?: CRD`, not `customKind?: string`** (A.3 and DA10 corrected): a `<plural>.<group>` string carries no version, and a mesh form must emit the `apiVersion` discovery reports. `App.tsx` passes `crd={activeResource === "crd-instances" ? crdTarget ?? undefined : undefined}`. With `crd` and a registered form: form mode, title `New {meshKindLabel(crd.group, crd.kind)}`. With `crd` and no form: today's blank YAML editor, unchanged. The reset effect also keys on `crd?.name`. With `crd`, an explicit `create` denial (`useCustomResourcePermissions(context, crd, namespace)`) disables Create and Dry run and prints `crDeniedReason("create", …)` as a visible line (TopBar New and `⌘N` bypass the list's New button).
+- **Mesh create forms** take `MeshCreateFormProps extends CreateFormProps { apiVersion: string }` (`${crd.group}/${crdReadVersion(crd)}`), and their `namespace` is the picker's value with `"all"` mapped to `""` (UX 9.1 "Pick a namespace." is adopted for the three Istio forms only; the built-in forms keep the creator's `default` prefill). `CreateFormProps` itself gains one optional field, `parentKind?: "Gateway" | "Service"`, read only by `HttpRouteForm` (default `"Gateway"`); it exists for the K1.5 polish item "New mesh route…" and is not added if that item is cut.
+- **Registries.** `MESH_CREATE_FORM: Record<string, (p: MeshCreateFormProps) => JSX.Element>` in `create/registry.ts` and `MESH_EDIT_FORM: Record<string, EditForm>` in `edit/registry.ts`, keyed by `crd.name`: `virtualservices.networking.istio.io`, `destinationrules.networking.istio.io`, `peerauthentications.security.istio.io`. Keyed by the CRD name, so the forms show from both origins (a mesh page and the CRDs page); no origin check. `EDIT_FORM.httproute = HttpRouteEditForm` (in `edit/forms/networking.tsx`, `NETWORKING_EDIT_FORMS`).
+- **`ResourceEditor` gets `crd?: CRD`.** With it: `Form = MESH_EDIT_FORM[crd.name]`; `live` from `useCustomResourceJson`, the patch through `usePatchCustomResource`. Both read hooks are called every render with exclusive `enabled` flags, `useResourceJson(…, open && !crd)` and `useCustomResourceJson(…, open && !!crd)` (otherwise `get_resource_json` runs with `"crd-instances"`, which `gvk_for` refuses), and `live`, `liveError`, `liveFetching` come from the enabled one; `crd` picks the patch hook, as in `YamlSaveGate`; the kubectl equivalent is `patchEquiv({ …, kind: crdKubectlNoun(crd), … })`. `kubectlNoun` returns an unknown kind unchanged and the three P2 kinds are namespaced, so `patchEquiv`'s `-n` is right and `kubectlEquiv.ts` does not change (a cluster-scoped form would need a scope argument first). `resourceType` stays required; `CustomResourcePanel` passes `"crd-instances"`. The ignored-dry-run branch also invalidates the K1.2 custom resource keys.
+- **Entry points.** `CRDInstanceView` gets `onCreate?: () => void`; when `MESH_CREATE_FORM[crd.name]` exists it renders **New {label}** in the title row (`extra` slot), with `disabledAttrs(reason)` and the reason as visible text: "Read-only mode.", then `crDeniedReason("create", crd.plural, namespace)` on an explicit denial. `App.tsx` wires it to `openCreator`. `CustomResourcePanel` gets the header pencil **Edit with form** (`aria-label="Edit {label} {name} with a form"`) only when `MESH_EDIT_FORM[crd.name]` exists; reason read-only, then the `update` denial; it opens `ResourceEditor` with `crd`. `ResourceDetailPanel`'s `editorReason` gains a third reason for `httproute` only, after read-only and RBAC: `!isMeshRoute(resource.item)` gives "This form edits mesh routes (Service parent). Use YAML for Gateway routes." (T3-2; the pencil already uses `disabledAttrs`).
+- **React-free code.** `serialiseHttpRoute` and its emit helpers move out of `create/forms/networking.tsx` (a JSX file that `check-emit.ts` cannot import) into a new `src/components/create/meshEmit.ts`, beside the three Istio serialisers, with `meshEmit.test.ts`. The edit transforms (`buildHttpRouteNext`, `buildVirtualServiceNext`, `buildDestinationRuleNext`, `buildPeerAuthenticationNext`) go into `edit/transforms.ts`, tested in `transforms.test.ts`. `scripts/check-emit.ts` gains the Service-parent emit and the clone-survival assertions (A.8). **Before the move**, F2 adds a `check-emit.ts` case that pins today's Gateway-parent HTTPRoute output byte for byte (the `cm` / `sec` byte-identity case is the precedent); it stays green after the move and after Attach to is added.
+
+### K1.3 Field paths and edit rules (frozen; F2)
+
+Emitted and edited paths (Istio API reference; the version is whatever discovery reports):
+- **VirtualService:** `spec.hosts[]`; `spec.gateways[]` (omitted when empty); `spec.http[]` with `match[].uri.{prefix | exact | regex}` (`match` omitted when empty), `route[].destination.host`, `route[].destination.subset` (omitted when blank), `route[].destination.port.number` (omitted when blank), `route[].weight` (omitted when blank). The weights line is the non-blocking hint of A.2.
+- **DestinationRule:** `spec.host`; `spec.trafficPolicy.tls.mode`; `spec.trafficPolicy.loadBalancer.simple`; `spec.subsets[].{name, labels}`. "Default (inherit)" emits no `tls` on create.
+- **PeerAuthentication:** `spec.selector.matchLabels` (whole-namespace scope: no `selector`); `spec.mtls.mode`.
+- **HTTPRoute, Service parent:** `{ group: "", kind: Service, name, port }`, `port` only when set, never `sectionName`; no `hostnames` in Service mode (T3-3).
+
+Edit rules, every form:
+- Clone `live`, mutate only the modelled leaves. Arrays (`http`, `route`, `subsets`, `rules`, `backendRefs`, `parentRefs`) are cloned from `live`, their elements mutated in place, and replaced whole by the merge patch. The A.8 tests assert that the edited element's own unmodelled fields survive.
+- A select set to Default, or a field set blank, deletes only its own leaf (`tls.mode`, `loadBalancer.simple`, `destination.subset`, `destination.port`, `weight`), never a parent object that holds unmodelled keys.
+- A live value outside the form's options (TLS `MUTUAL`, a `consistentHash` load balancer, a match on headers) is kept and shown as read-only text, never rewritten.
+- PeerAuthentication: switching scope from labels to whole namespace removes `spec.selector` (`null` in the patch, from `mergePatch`).
+
+### K1.4 UX doc 27 parts that are void or amended (build and accept against this list)
+
+1. **9.5 PeerAuthentication "Existing policy note": cut** (named skip). It needs each object's `spec.selector`, and `list_crd_resources` returns identity only (`CRDResource { name, namespace, age }`); building it costs one read per object on every form open.
+2. **9.7 "Kind not served": void.** Unreachable: mesh kind rows exist only for served kinds (A.2), and the CRDs page disables Instances for an unserved CRD.
+3. **9.1 and the 9.4 wireframe, Name and Namespace shown disabled on edit: void.** `writes.md` "Never add a field just to disable it"; the `ResourceEditor` header already shows `{namespace}/{name}`.
+4. **9.1 managed-by banner copy: the existing banner stays** (`resolveManagedBy`, "Managed by {app} — changes will be reverted on the next sync."). One banner for every edit form.
+5. **9.4 "Edit in YAML" (UX 15.5 decided):** static text "Edit in the YAML tab." No hand-over from the editor to the panel.
+6. **9.4 and 9.7 host states:** the two hosts keep their existing states (the load error line, the spinner, the status slot with the server message verbatim, the 2 s close after success). No Retry in the editor, no "This HTTPRoute no longer exists." line, no "Creating…" / "Try again" labels. Validation messages show inline at their field; the frozen `onChange(yaml | next, valid)` contracts carry no message, so there is no host-level "first problem" line.
+7. **9.1 "Disabled, never hidden" applies to the new controls**: New {Kind}, the panel's Edit with form, the HTTPRoute pencil reason and the creator's create-denial line. The hosts' Create, Dry run and Save changes keep their native `disabled` (a change there changes every kind; recorded for U30).
+8. **9.5 DestinationRule `MUTUAL` "listed disabled": void.** `SelectField` has no per-option disabled state, and a primitive gets no per-kind branch. `MUTUAL` is not in the options; the hint says "MUTUAL needs certificates; use YAML." On edit, a live `MUTUAL` is kept (K1.3).
+9. **9.1 and 9.7, a failed or forbidden list turns the field into a text input: void.** `SelectField allowCustom` (its "custom…" option) already lets the user type a name when the list is empty or failed. No new primitive behaviour.
+10. **8.2, the second New button in the empty state: void.** The title-row button is on screen in every body state (`GenericResourceTable.tsx:315-363` renders the title row outside the body's state branch), so no second button and no new table prop.
+11. **9.2, New on a custom resource list with no form:** unchanged (blank YAML through `create_resource_from_yaml`, which resolves the plural from discovery since v2.5.0).
+
+### K1.5 Polish (built last, cuttable; user call U-K1-5)
+
+P-a weight share text ("about 90 %"); P-b DestinationRule subset rename note; **New mesh route…** on the Mesh routes card plus Attach to defaulting to Service from a mesh entry (the only user of `CreateFormProps.parentKind`, K1.2); the TopBar menu label **New {Kind}…** on a list with a form (otherwise "New resource…" stays); after a create from a form, the objects list search set to the new name. A cut item is recorded here with the section 14 check it voids (none of checks 15 to 21 depends on these).
+
+### K1.6 Ownership, order and gates (replaces A.5 rows R2 and F2)
+
+- **R2** (rust-engineer) owns `src-tauri/src/commands/crds.rs`, `src-tauri/src/lib.rs`, `src-tauri/src/live/crds.rs`, `docs/claude/resource-types.md` (the Commands paragraph at line 176: the two new commands, `dry_run` their one optional parameter, and the Journal rule of `patch_custom_resource`), `docs/claude/diagnostics.md` (line 56, the payload per site: `patch_custom_resource` the merge patch) and `docs/claude/live-verification.md` (the `live/crds.rs` row). With U-K1-2 (b): also the replace guard in `crds.rs`. R2 does not edit `writes.md` or `key-files.md` (one owner per file per wave).
+- **F2** (frontend-engineer) owns `src/components/create/**`, `src/components/edit/**`, `src/components/ResourceCreator.tsx`, `src/components/CustomResourcePanel.tsx`, `src/components/ResourceDetailPanel.tsx`, `src/components/ResourceViews.tsx` (`CRDInstanceView` only), `src/App.tsx`, `src/hooks/useResources.ts`, `src/utils/crds.ts` + `crds.test.ts`, `scripts/check-emit.ts`, all of `docs/claude/writes.md` and `docs/claude/key-files.md` (new files, and the two new command names in the `crds.rs` row; the Custom resources "Journal" line gains `patch_custom_resource`; with U-K1-2 (b), the `writes.md:239` sentence that says the route is open), and `docs/claude/ui.md`. The lines that describe R2's commands or guard are written only in an F2 commit after R2's commit, so each doc line ships with or after its behaviour. Polish adds `src/components/TopBar.tsx` and `src/components/mesh/MeshRoutesCard.tsx`. U-K1-3 (a) adds `src/utils/mesh.ts` + `mesh.test.ts`, `src/components/mesh/MeshView.tsx` and `MeshOverview.tsx`; U-K1-4 (a) adds `src/components/YamlSaveGate.tsx`, `src/components/DiffRows.tsx` and `src/utils/diffRows.ts` + `diffRows.test.ts` (the TS `YamlSavePreview.dropped_paths` field stays, the Rust IPC shape is frozen). Not `writeBackstop.test.ts` (K1.2), not `kubectlEquiv.ts`.
+- **Main session** owns `CHANGELOG.md`, `CLAUDE.md` and `docs/claude/open-items.md` (edited in the commit of the behaviour it describes).
+- **Order.** F2's code depends only on K1.1 and K1.2 and may start with R2. F2's HTTPRoute chunk calls no new command, so it and its doc edits may be committed before R2's. One-way: R2's commit before F2's commits that use or describe the two new commands (or the U-K1-2 guard) and before any end-to-end check of the Istio forms in the app. No Rust task waits for F2.
+- **R2 gates:** `cargo check`, `cargo test --lib`, `cargo clippy` (MSVC recipe); `grep -rn "Patch::Strategic" src-tauri/src` one hit; `make live` (check `docker info` first). **What `make live` must prove** (`live/crds.rs`, the `Role` stand-in, its own namespace): (1) `get_custom_resource_json` returns the raw object: `apiVersion` `rbac.authorization.k8s.io/v1`, `kind` `Role`, `metadata.resourceVersion` and `metadata.managedFields` present, `rules[0].verbs` `["get"]`; (2) a dry-run `patch_custom_resource` returns a string with `(dry run)` and kubectl still shows `get`; (3) a real merge patch that sets one label and a new `rules` list returns `Role/garita-cr patched`, `rules` is replaced whole (`get list`), and a label set by kubectl before the patch survives (maps merge by key); then a patch with that new label set to `null` removes only that key; (4) on a missing name, `get_custom_resource_json` is an `Err` starting `Failed to get Role` and `patch_custom_resource` an `Err` starting `Failed to patch Role`.
+- **F2 gates:** `npm run build`, `npx vitest run`, `node --experimental-strip-types scripts/check-emit.ts`; no component calls `invoke`; the word "Apply" in none of the new form strings (UX check 20); `ui.md` G1 to G6 clean for the new files.
+- **Owed to a real cluster** (kind has neither Istio nor the Gateway API CRDs, and the harness writes no cluster-scoped object, T51-6): each Istio form's create and edit, including a validating-webhook refusal shown verbatim, and the HTTPRoute Service-parent create and edit. The main session adds them to the service mesh row of `open-items.md`.
+- **Security review.** K0.6 waived the gate because v2.5.0 added no write command; P2 adds one, so a **security-engineer review runs after R2's commit** (in parallel with F2), scoped to the two commands (`cr_request` first, merge patch only, error and Journal text), `usePatchCustomResource` on `invokeWrite`, and the deps chore if it joins v2.6.0. Known and accepted: the webview can call `patch_custom_resource` on any custom resource, including an ArgoCD Application; that is a strict subset of what `apply_custom_resource_yaml` already allows, and the webview is not a security boundary.
+- **No UX preflight before F2.** UX doc 27 section 9 was reviewed by T3 (A.2) and is amended here; U30 accepts against section 14 with A.2, K0.4 and K1.4 applied.
+
+### K1.7 User calls opened by K1 (answers go in the ledger and, once decided, here)
+
+Each has options in the K1 checkpoint report; the default is given here.
+- **U-K1-1, Kubernetes 1.38 deprecations (M2b):** default (a), a conditional M2b task in v2.6.0 if 1.38 is GA (planned 2026-12-16) before the release commit, with the `omitPartiallySetCPUMemLimits` re-check.
+- **U-K1-2, ArgoCD Application replace from the CRDs page (FB1-2):** P2 neither widens nor closes it. Default (b), close it now. R2: `preview_custom_resource_yaml` and `apply_custom_resource_yaml` return `Err("Unsupported resource type: applications.argoproj.io")` after `cr_request` and before connecting, keyed on group `argoproj.io` **and plural `applications`** (the plural is what reaches the URL; `kind` is never checked against it); the apply still logs the attempt; a unit test pins it. F2: when `crd.name === "applications.argoproj.io"`, the panel's YAML Edit, Review & save and `⌘S` are disabled with "ArgoCD Applications are edited from the ArgoCD view. A YAML replace would rewrite their sync operation and status." (after read-only and RBAC), so the gate's "Save without preview" path is never reached.
+- **U-K1-3, U29 nits:** S1 to S3 are already fixed at `d884ecd`. Default (a): N4, N2 and N3 in F2's polish chunk; the main session logs N1 and N5 to N13 in `open-items.md`.
+- **U-K1-4, the dead "Save and drop N fields" state:** default (a), F2 removes it in its own last commit (the IPC field `dropped_paths` stays).
+- **U-K1-5, P2 polish (K1.5):** default (a), keep it and build it last.
+- **U-K1-6, dependencies:** default (c), the deps chore runs on `main` now, apart from this branch: #27 and #18 together (each fails `tauri build` alone), licences, a security-engineer check of the updater bump; then `main` is merged into `feat/v2.6.0`. (c) needs the user to allow a second branch and pull request (the run rule pushes only this branch); without that, the default is (b), the same chore as a main-session commit on this branch after F2, inside the security review.
+- **U-K1-7, `[skip ci]`:** the quota premise looks stale (the repo is public and Actions ran on 2026-12-13). Default (a), drop it for this run. The rule is the user's to change.
 
 ---
 
