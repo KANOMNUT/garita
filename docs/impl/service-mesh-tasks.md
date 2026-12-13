@@ -120,6 +120,16 @@ Each has options in the K1 checkpoint report; the default is given here.
 - **U-K1-6, dependencies:** default (c), the deps chore runs on `main` now, apart from this branch: #27 and #18 together (each fails `tauri build` alone), licences, a security-engineer check of the updater bump; then `main` is merged into `feat/v2.6.0`. (c) needs the user to allow a second branch and pull request (the run rule pushes only this branch); without that, the default is (b), the same chore as a main-session commit on this branch after F2, inside the security review.
 - **U-K1-7, `[skip ci]`:** the quota premise looks stale (the repo is public and Actions ran on 2026-12-13). Default (a), drop it for this run. The rule is the user's to change.
 
+### K1.8 User decisions (2026-12-13)
+
+- **U-K1-1:** (a). Conditional M2b: if Kubernetes 1.38 is GA before the v2.6.0 release commit, a rust-engineer task updates `src-tauri/data/deprecated-apis.json` (`covers_up_to` 1.38) and the `deprecations.rs` assertion and re-checks `omitPartiallySetCPUMemLimits` (finding only); the main session updates `open-items.md`.
+- **U-K1-2:** (b). Close the CRDs-page ArgoCD Application replace in v2.6.0, as K1.7 describes: R2 refuses in both commands (group `argoproj.io`, plural `applications`) with a unit test; F2 disables the panel's YAML edit, Review & save and `⌘S` with the visible reason. Reads stay.
+- **U-K1-3:** (a). N4, N2 and N3 in F2's polish chunk; the main session logs N1 and N5 to N13 in `open-items.md`.
+- **U-K1-4:** (a). F2 removes the dead "Save and drop N fields" state in its own last commit; the `dropped_paths` IPC field stays.
+- **U-K1-5:** (a). K1.5 polish kept, built last.
+- **U-K1-6:** (b). The dependency update joins v2.6.0 as a commit on `feat/v2.6.0` after F2 (task D1): #27 (cargo) and #18 (npm) together so the Tauri crate and npm plugin versions match, `THIRD_PARTY_LICENSES` regenerated, the updater plugin bump inside the security-engineer review; #25 (actions) rebased onto the new base if it still applies. Not on `main` separately.
+- **U-K1-7:** (b). Keep `[skip ci]` on every commit, the tagged release commit included; the Release run is dispatched by hand from the tag.
+
 ---
 
 ## Addendum K0 (2026-12-11)
