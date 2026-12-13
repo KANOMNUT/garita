@@ -91,16 +91,18 @@ Per-release detail is in [`CHANGELOG.md`](CHANGELOG.md).
 ### Resource kinds
 
 - **Workloads**: Pods, Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs, HPAs, PodDisruptionBudgets
-- **Networking**: Services, Ingresses, NetworkPolicies, Gateways, HTTPRoutes (Gateway API), Endpoints, EndpointSlices
+- **Networking**: Services, Ingresses, NetworkPolicies, Gateways, HTTPRoutes (Gateway API, with a Route type filter: All, Ingress or Mesh routes), Endpoints, EndpointSlices
 - **Config & Storage**: ConfigMaps, Secrets, PersistentVolumeClaims, PersistentVolumes, StorageClasses, ResourceQuotas, LimitRanges, VolumeSnapshots, cert-manager Certificates
 - **RBAC**: ServiceAccounts, Roles, ClusterRoles, RoleBindings, ClusterRoleBindings
 - **Cluster**: Nodes, Namespaces (a Terminating namespace shows what blocks its deletion), CRDs, PriorityClasses, Events, Mutating/ValidatingWebhookConfigurations
 - **Custom Resources**: the CRDs page groups every installed CRD by API group; open a CRD's objects to view, edit (checked by a server dry run first) or delete them
+- **Service mesh**: Overview, Istio, Linkerd, Cilium and Other meshes pages show which mesh APIs the cluster serves, which namespaces carry the mesh's enrollment labels or annotation, and each mesh's main kinds, which open as custom resource lists. Garita reads the cluster's APIs only, so it can't tell whether a mesh's control plane is running.
 - **Helm** releases; **ArgoCD** Applications, ApplicationSets, AppProjects and Repositories; **Flux v2** Kustomizations and HelmReleases
 
 ### Clusters and access
 
 - **Bring your own kubeconfig**: import extra files, enable or disable each one, and see which file each context came from and which other files it shadows.
+- **Proxies**: each cluster's kubeconfig `proxy-url` (`http://`, `https://` or `socks5://`) is honoured; proxy credentials never appear in error messages or the diagnostics log.
 - **Context switching** without restarting and without touching your `kubectl` default; scope every view to one namespace or browse cluster-wide.
 - **Cluster trust states**: each cluster is classified reachable / unreachable / expired auth / forbidden, with install hints for the GKE, EKS and AKS auth plugins, instead of an empty table.
 - **Cluster identity guard**: a colour and label per cluster, shown on the sidebar chip, in the top bar and inside every destructive confirmation.
@@ -114,7 +116,7 @@ Per-release detail is in [`CHANGELOG.md`](CHANGELOG.md).
 - **Refresh**: views poll on an interval; ⟳ in the top bar (or `r`) refreshes now.
 - **Summary tab** on every resource: conditions, status fields, owner references, labels and annotations. A Secret value shows only after you reveal that object, and is dropped again on Hide, on close or when you select something else.
 - **Workloads** list their owned pods (resolved through ReplicaSets / Jobs), an ownership tree (Deployment → ReplicaSets → Pods, CronJob → Jobs → Pods) and their pod template with requests and limits.
-- **Pod containers**: env vars (ConfigMap/Secret sources link to their page), volume mounts, probes, declared ports, init containers under an `[init]` badge, and restart history with colour-coded exit codes (OOMKilled flagged).
+- **Pod containers**: env vars (ConfigMap/Secret sources link to their page), volume mounts, probes, declared ports, init containers under an `[init]` badge, pod-level CPU and memory (`spec.resources`) in their own card, and restart history with colour-coded exit codes (OOMKilled flagged).
 - **Metrics** from `metrics.k8s.io` (needs metrics-server): CPU/MEM bars against request and limit, and sparklines in the node strip and pod rows.
 - **Metric and log history** (optional): name a Prometheus and a Loki or VictoriaLogs service per cluster for CPU and memory charts and pod logs up to 7 days back. Garita reaches them only through the API server's service proxy, with fixed queries.
 - **Find in YAML**: Ctrl+F (⌘F on macOS) in any YAML view.
@@ -132,7 +134,7 @@ Per-release detail is in [`CHANGELOG.md`](CHANGELOG.md).
 
 - **Create**: `+New` / ⌘N opens a form for the kind you are viewing when it has one, or a pre-filled YAML example for anything else, with a server-side dry run before you commit.
 - **Guided edit**: a form for the common kinds that previews the exact JSON merge patch and warns when ArgoCD or Flux manages the resource. Fields the form does not model are never touched; immutable fields are shown disabled with the reason.
-- **YAML** view and edit for any resource. Save and Helm upgrade show a server-side dry-run diff first.
+- **YAML** view and edit for any resource. Save and Helm upgrade show a server-side dry-run diff first. Fields newer than Garita's built-in Kubernetes types are kept, except new `metadata` fields.
 - **Compare** an object with the same kind in another namespace or cluster, and see which field manager last wrote each field.
 - **Merge from file**: a multi-document YAML file, previewed key by key against the live object, dry-run, then merged with per-document results. It is a JSON merge patch, not `kubectl apply`, and never prunes.
 - **Workload actions**: scale, restart, pause/resume, rollout history, rollback.

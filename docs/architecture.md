@@ -23,7 +23,7 @@ A short map for humans. Contracts and "do not simplify" rules live in `docs/clau
    hooks/useResources.ts   every useQuery / useMutation; invokeWrite (read-only backstop);
                            startLogStream
    components/             Sidebar, TopBar, PodTable, DetailPanel, ResourceViews,
-                           ResourceDetailPanel, create/, edit/, health/
+                           ResourceDetailPanel, create/, edit/, health/, mesh/
 ```
 
 ## IPC paths
@@ -52,7 +52,7 @@ kube-rs refreshes tokens itself and runs exec plugins lazily on the first reques
 ```
 src/
   App.tsx, types/k8s.ts, hooks/, utils/ (pure helpers, each with *.test.ts)
-  components/ (views, panels, dialogs), components/create/, components/edit/, components/health/
+  components/ (views, panels, dialogs), components/create/, components/edit/, components/health/, components/mesh/
 src-tauri/
   src/lib.rs, src/app_log.rs, src/commands/<domain>.rs
   capabilities/default.json
