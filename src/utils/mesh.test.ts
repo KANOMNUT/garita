@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  MESH_KINDS, MORE_KINDS_TITLE, enrollment, genericState, filterRoutes, filterSections, groupSummary, isIngressRoute, isMeshRoute,
+  MESH_KINDS, MORE_KINDS_TITLE, allUnknown, enrollment, genericState, filterRoutes, filterSections, groupSummary, isIngressRoute, isMeshRoute,
   lookedForLine, markerText, meshCrd, meshKindLabel, meshKindNote, meshRowWord, meshSections, meshSidebarWord, otherMeshes, zeroMeshesFound,
 } from "./mesh";
 import { crdInstancesReason, crdKubectlNoun, crdReadVersion, crdRef } from "./crds";
@@ -202,6 +202,20 @@ describe("genericState", () => {
     expect(genericState([istio, row("consul", { state: "unknown" }), row("kuma")])).toBe("unknown");
     expect(genericState([istio, row("consul", { state: "unknown" }), row("kuma", { state: "installed" })])).toBe("installed");
     expect(genericState([])).toBe("absent");
+  });
+});
+
+describe("allUnknown", () => {
+  const down = (mesh: string) => row(mesh, { state: "unknown", message: "connection refused" });
+  it("is the shared message when every row failed, so the page shows one card", () => {
+    expect(allUnknown([down("istio"), down("linkerd"), down("consul")])).toBe("connection refused");
+    expect(allUnknown([row("istio", { state: "unknown" }), down("kuma")])).toBe("connection refused");
+    expect(allUnknown([row("istio", { state: "unknown" })])).toBe("");
+  });
+  it("is null when any row has an answer, or there are no rows", () => {
+    expect(allUnknown([down("istio"), row("linkerd")])).toBeNull();
+    expect(allUnknown([down("istio"), row("linkerd", { state: "installed" })])).toBeNull();
+    expect(allUnknown([])).toBeNull();
   });
 });
 

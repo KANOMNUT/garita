@@ -215,6 +215,15 @@ export function genericState(rows: readonly MeshApis[]): PresenceState {
   return generic.some((r) => r.state === "installed") ? "installed" : generic.some((r) => r.state === "unknown") ? "unknown" : "absent";
 }
 
+/**
+ * When the group list itself could not be read, the backend answers Ok with every row `unknown` and the same message (A.3), so
+ * "every row unknown" is the whole-query failure: one card with Retry, not one error per row. Returns the message, or null when
+ * at least one row has an answer (a per-mesh failure stays on its own row).
+ */
+export function allUnknown(rows: readonly MeshApis[]): string | null {
+  return rows.length > 0 && rows.every((r) => r.state === "unknown") ? (rows.find((r) => r.message)?.message ?? "") : null;
+}
+
 /** True when discovery worked and no mesh row (Mesh routes, the Gateway API, aside) is served: the Overview's info strip. */
 export function zeroMeshesFound(rows: readonly MeshApis[]): boolean {
   const meshes = rows.filter((r) => r.mesh !== "gamma");

@@ -466,8 +466,10 @@ function AppInner() {
     setMainView("mesh");
   }, [crdTarget]);
   // The Overview's "Mesh routes" row and the mesh pages' "Open in HTTPRoutes": Networking, with Mesh routes pressed.
+  // The count it opens is cluster-wide, so the list is too: the picker moves to All namespaces (the existing setter, no new state).
   const openMeshRoutes = useCallback(() => {
     setActiveResource("httproute");
+    setNamespace("all");
     setRouteFilter("mesh");
   }, [setActiveResource]);
   // "Open CRDs" from the mesh pages, optionally with the search prefilled. Already on the CRDs page (hidden): set the search here,

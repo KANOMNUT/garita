@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CRD } from "../../types/k8s";
 import { useMeshApis } from "../../hooks/useResources";
-import { genericState, groupVersions, type CuratedMesh } from "../../utils/mesh";
+import { allUnknown, genericState, groupVersions, type CuratedMesh } from "../../utils/mesh";
 import { MESH_PAGES, type MeshKindOrigin, type MeshPage } from "../../utils/resourceQueryKey";
 import { MeshKindPage } from "./MeshKindPage";
 import { MeshOtherPage } from "./MeshOtherPage";
@@ -43,7 +43,8 @@ export function MeshView({ context, page, search, focusKey, onFocused, onOpenPag
   const rows = q.data;
   const rootRef = useRef<HTMLDivElement>(null);
   const retry = () => { void q.refetch(); };
-  const failure = !rows && q.isError ? ((q.error as any)?.message ?? String(q.error)) : null;
+  // The whole check failed: the query itself (the client could not be built), or every row unknown (the group list could not be read).
+  const failure = !rows && q.isError ? ((q.error as any)?.message ?? String(q.error)) : rows ? allUnknown(rows) : null;
   const loading = !rows && !q.isError;
 
   // The status line: loading says what is checked; afterwards only a changed state is announced (a refresh that finds the same

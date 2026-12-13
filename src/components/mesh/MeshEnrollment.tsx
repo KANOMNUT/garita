@@ -8,6 +8,16 @@ import { BUTTON, CardSection, Disclosure, FOCUS, useDisclosure } from "./MeshPar
 const SHOWN_ROWS = 8;
 
 const NOUN: Record<EnrollmentMesh, string> = { istio: "Istio enrollment labels", linkerd: "the linkerd.io/inject annotation" };
+// What the summary counts, and what the list adds. The list also holds namespaces that turn injection off (and, for Linkerd, another
+// value), so the sentence says what the count is and the second one says the list is wider.
+const COUNTED: Record<EnrollmentMesh, string> = {
+  istio: "a label that turns on Istio injection",
+  linkerd: "the linkerd.io/inject annotation set to enabled or ingress",
+};
+const LISTED_TOO: Record<EnrollmentMesh, string> = {
+  istio: "Namespaces with injection turned off are listed too.",
+  linkerd: "Namespaces with injection turned off, or another value, are listed too.",
+};
 
 /**
  * Which namespaces are enrolled in a mesh, read from namespace labels (Istio) or the `linkerd.io/inject` annotation
@@ -44,7 +54,8 @@ export function MeshEnrollment({ context, mesh }: { context: string; mesh: Enrol
       <>
         <div className="flex items-center gap-3">
           <p className="flex-1 text-[12px] text-ink">
-            {e.enrolled} of {e.total} {e.total === 1 ? "namespace carries" : "namespaces carry"} {NOUN[mesh]}.
+            {e.enrolled} of {e.total} {e.total === 1 ? "namespace carries" : "namespaces carry"} {COUNTED[mesh]}.
+            {e.rows.length > e.enrolled && <span className="text-mute"> {LISTED_TOO[mesh]}</span>}
           </p>
           {e.rows.length > 0 && (
             <Disclosure open={list.open} onToggle={list.toggle} controls={list.id}>Show namespaces ({e.rows.length})</Disclosure>

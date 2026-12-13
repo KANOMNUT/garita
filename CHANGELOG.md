@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Service mesh section.** The sidebar has a Service mesh section with Overview, Istio, Linkerd, Cilium and Other meshes pages. They show which mesh APIs the cluster serves, which namespaces carry the mesh's enrollment labels or annotation, and each mesh's main kinds; a kind opens its custom resource list, and Back returns to the mesh page. A Mesh routes card opens HTTPRoutes, which gains a Route type filter (All, Ingress, Mesh routes). Garita reads the cluster's APIs only, so it can't tell whether a mesh's control plane is running.
+- **Service mesh section.** The sidebar has a Service mesh section with Overview, Istio, Linkerd, Cilium and Other meshes pages. They show which mesh APIs the cluster serves, which namespaces carry the mesh's enrollment labels or annotation, and each mesh's main kinds; a kind opens its custom resource list, and Back returns to the mesh page. A Mesh routes card opens HTTPRoutes, which gains a Route type filter (All routes, Ingress routes, Mesh routes). Garita reads the cluster's APIs only, so it can't tell whether a mesh's control plane is running.
 
 ### Changed
 
@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **YAML Save, rollback and Run now keep fields newer than Garita's Kubernetes types.** The YAML views, YAML Save and its preview, a Deployment rollback and a CronJob's manual run now work on the object as the cluster returns it, so fields newer than the Kubernetes types Garita is built with (1.37) are no longer dropped. A value of the wrong type in YAML Save is now refused by the cluster, with the cluster's message. New `metadata` fields are still dropped.
-- **Creating a custom resource with an irregular plural works.** New on a custom resource list and YAML create now use the resource name the cluster reports, so kinds with an irregular plural (for example Istio's `ServiceEntry` and `AuthorizationPolicy`) are created instead of being refused. A create also takes its scope from the cluster: a cluster-scoped kind ignores a `metadata.namespace` in the YAML, and a namespaced kind without one is refused with "Missing required field: metadata.namespace" before anything is sent.
+- **Creating a custom resource whose plural is not the kind plus "s" works.** New on a custom resource list and YAML create now use the resource name the cluster reports, so such kinds (for example Istio's `ServiceEntry` and `AuthorizationPolicy`) are created instead of being refused. A create also takes its scope from the cluster: a cluster-scoped kind ignores a `metadata.namespace` in the YAML, and a namespaced kind without one is refused with "Missing required field: metadata.namespace" before anything is sent.
 
 ## [2.4.2] - 2026-12-11
 
