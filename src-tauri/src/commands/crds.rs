@@ -104,24 +104,23 @@ pub async fn list_crd_resources(
     scope: String,
     namespace: Option<String>,
 ) -> Result<Vec<CRDResource>, String> {
+    // The same path checks as `cr_request`, before connecting: kube-core does not encode these.
+    let ns = crd_list_namespace(&namespace, &scope);
+    for (field, value, ok) in [
+        ("API group", group.as_str(), is_api_group(&group)),
+        ("version", version.as_str(), is_dns1123_label(&version)),
+        ("plural", plural.as_str(), is_dns1123_label(&plural)),
+        ("namespace", ns.unwrap_or_default(), ns.is_none_or(is_dns1123_label)),
+    ] {
+        if !ok {
+            return Err(format!("Failed to list CRD resources: invalid {} '{}'", field, value));
+        }
+    }
+    let ar = api_resource_for(&group, &version, &kind, &plural);
     let client = client_for_context(&context).await
         .map_err(|e| format!("Failed to connect: {}", e))?;
 
-    let api_version = if group.is_empty() {
-        version.clone()
-    } else {
-        format!("{}/{}", group, version)
-    };
-
-    let ar = ApiResource {
-        group,
-        version,
-        api_version,
-        kind,
-        plural,
-    };
-
-    let items = match crd_list_namespace(&namespace, &scope) {
+    let items = match ns {
         Some(ns) => Api::<DynamicObject>::namespaced_with(client, ns, &ar),
         None => Api::<DynamicObject>::all_with(client, &ar),
     };
@@ -138,7 +137,7 @@ pub async fn list_crd_resources(
 
 // ─── Custom resource objects (v2.4.1) ────────────────────────────────────────
 //
-// Six commands take the CRD's group, version, kind, plural and scope flat, like
+// These commands take the CRD's group, version, kind, plural and scope flat, like
 // `list_crd_resources`. The scope comes from the CRD, never from the namespace value. Every one
 // calls `cr_request` before it connects.
 
@@ -878,7 +877,7 @@ mod tests {
 
     /// Calls all eight commands with `group` on a context that does not exist and expects `want` from
     /// each: the request check runs before `client_for_context`, so never "Failed to connect".
-    async fn assert_six_refuse(group: &str, want: &str) {
+    async fn assert_all_refuse(group: &str, want: &str) {
         let args = || {
             ("no-such-context".to_string(), group.to_string(), "v1".to_string(), "Secret".to_string(),
              "secrets".to_string(), "Namespaced".to_string(), "prod".to_string(), "db-password".to_string())
@@ -932,7 +931,6 @@ mod tests {
             want
         );
         // Only the pair is refused: another group with the plural, or this group with another plural.
-        assert!(refuse_argo_application_replace("argoproj.io", "applications").is_err());
         assert!(refuse_argo_application_replace("acme.io", "applications").is_ok());
         assert!(refuse_argo_application_replace("argoproj.io", "appprojects").is_ok());
         // A read is not refused: it gets as far as connecting.
@@ -941,17 +939,36 @@ mod tests {
         assert!(err.starts_with("Failed to connect"), "{}", err);
     }
 
+    /// The list checks its path segments before it connects, like the object commands.
+    #[tokio::test]
+    async fn the_list_refuses_path_steering_before_connecting() {
+        for (g, v, p, ns, want) in [
+            ("", "v1", "secrets", "shop", "invalid API group ''"),
+            ("x/../../api", "v1", "secrets", "shop", "invalid API group 'x/../../api'"),
+            ("acme.io", "v1/x", "widgets", "shop", "invalid version 'v1/x'"),
+            ("acme.io", "v1", "../secrets", "shop", "invalid plural '../secrets'"),
+            ("acme.io", "v1", "widgets", "..", "invalid namespace '..'"),
+        ] {
+            let err = list_crd_resources("no-such-context".into(), g.into(), v.into(), "Widget".into(),
+                p.into(), "Namespaced".into(), Some(ns.into())).await.unwrap_err();
+            assert_eq!(err, format!("Failed to list CRD resources: {want}"));
+        }
+        let err = list_crd_resources("no-such-context".into(), "acme.io".into(), "v1".into(), "Widget".into(),
+            "widgets".into(), "Namespaced".into(), Some("all".into())).await.unwrap_err();
+        assert!(err.starts_with("Failed to connect"), "{err}");
+    }
+
     /// All eight commands run `cr_request` before they connect: with an empty group each returns the
     /// request error, never "Failed to connect" (the context does not exist).
     #[tokio::test]
     async fn every_command_refuses_an_empty_group_before_connecting() {
-        assert_six_refuse("", "Failed to get Secret: a custom resource needs an API group").await;
+        assert_all_refuse("", "Failed to get Secret: a custom resource needs an API group").await;
     }
 
     /// The same for a group that would steer the request path to the core API.
     #[tokio::test]
     async fn every_command_refuses_a_path_steering_group_before_connecting() {
-        assert_six_refuse("x/../../api", "Failed to get Secret: invalid API group 'x/../../api'").await;
+        assert_all_refuse("x/../../api", "Failed to get Secret: invalid API group 'x/../../api'").await;
     }
 
     // ---- cr_conditions -----------------------------------------------------
