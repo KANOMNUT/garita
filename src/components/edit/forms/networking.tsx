@@ -15,7 +15,7 @@ import {
   type HttpBackendView,
   type HttpRuleView,
 } from "../transforms";
-import { allWeightsZero, validatePort, validateWeight } from "../../create/meshEmit";
+import { allWeightsZero, validatePort, validateWeight, weightShares } from "../../create/meshEmit";
 
 // OWNED BY THIS AGENT (Phase B — networking): svc, ing. See
 // docs/plan-guided-edit.md §5 Tier 1 and the header comment in ../registry.ts
@@ -463,6 +463,9 @@ export function HttpRouteEditForm({ context, namespace, name: _name, live, onCha
               {r.hasBackends && (
                 <Section label="Backend Refs" action={<AddButton onClick={() => addBackend(ri)} label="add backend" />}>
                   {r.backends.map((b, bi) => {
+                    // The share counts every backend the rule keeps, the read-only ones too.
+                    const kept = r.backends.filter((x) => !isDroppedRow(x));
+                    const share = isDroppedRow(b) ? "" : weightShares(kept.map((x) => x.weight))[kept.indexOf(b)];
                     if (!b.editable) {
                       return (
                         <p key={b.origIndex ?? `new-${bi}`} className="mono text-[11.5px] text-mute mb-1.5">
@@ -495,6 +498,7 @@ export function HttpRouteEditForm({ context, namespace, name: _name, live, onCha
                             error={err.weight}
                           />
                         </div>
+                        <span className="w-20 pb-2 text-[10.5px] text-mute whitespace-nowrap">{share}</span>
                         <RemoveButton onClick={() => removeBackend(ri, bi)} />
                       </div>
                     );

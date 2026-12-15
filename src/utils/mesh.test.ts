@@ -44,6 +44,8 @@ describe("meshKindLabel", () => {
     expect(meshKindLabel("networking.istio.io", "Gateway")).toBe("Istio Gateway");
     expect(meshKindLabel("policy.linkerd.io", "HTTPRoute")).toBe("Linkerd HTTPRoute");
     expect(meshKindLabel("gateway.networking.k8s.io", "HTTPRoute")).toBe("HTTPRoute (Gateway API)");
+    expect(meshKindLabel("security.istio.io", "AuthorizationPolicy")).toBe("Istio AuthorizationPolicy");
+    expect(meshKindLabel("policy.linkerd.io", "AuthorizationPolicy")).toBe("Linkerd AuthorizationPolicy");
   });
   it("leaves the Gateway API Gateway and every other kind alone", () => {
     expect(meshKindLabel("gateway.networking.k8s.io", "Gateway")).toBe("Gateway");

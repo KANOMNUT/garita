@@ -25,11 +25,15 @@ interface ResourceCreatorProps {
    * form mode and creates through create_resource_from_yaml; without one it stays today's blank YAML editor.
    */
   crd?: CRD;
+  /** Optional entry-point default for forms that support more than one parent kind. */
+  parentKind?: "Gateway" | "Service";
+  /** Called after a real guided-form create succeeds, with the created object's name. */
+  onCreated?: (name: string) => void;
 }
 
 type Mode = "form" | "yaml";
 
-export function ResourceCreator({ open, onClose, context, resourceType, namespace, crd }: ResourceCreatorProps) {
+export function ResourceCreator({ open, onClose, context, resourceType, namespace, crd, parentKind, onCreated }: ResourceCreatorProps) {
   const tpl = RESOURCE_TEMPLATE[resourceType];
   const MeshForm = crd ? MESH_CREATE_FORM[crd.name] : undefined;
   // A creator over a custom resource list never takes a built-in kind's form.
@@ -116,6 +120,7 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
   };
 
   const submit = async (dryRun: boolean) => {
+    const submittedFromForm = mode === "form";
     setStatus(null);
     setLoading(true);
     try {
@@ -140,6 +145,10 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
       if (!dryRun) {
         const key = resourceType === "ns" ? "namespaces" : RESOURCE_QUERY_KEY[resourceType];
         if (key) qc.invalidateQueries({ queryKey: [key, context] });
+        if (submittedFromForm) {
+          const created = result.match(/^[^/]+\/([^ ]+) created$/);
+          if (created) onCreated?.(created[1]);
+        }
         closeTimer.current = window.setTimeout(() => onClose(), 2000);
       }
     } catch (e) {
@@ -210,7 +219,13 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
               onChange={handleFormChange}
             />
           ) : mode === "form" && Form ? (
-            <Form context={context} namespace={effectiveNs} onChange={handleFormChange} />
+            <Form
+              key={`${open ? "open" : "closed"}:${parentKind ?? "Gateway"}`}
+              context={context}
+              namespace={effectiveNs}
+              onChange={handleFormChange}
+              parentKind={parentKind}
+            />
           ) : (
             <textarea
               value={yaml}

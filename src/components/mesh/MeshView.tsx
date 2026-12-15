@@ -22,7 +22,7 @@ const CURATED: readonly MeshPage[] = ["istio", "linkerd", "cilium"];
  * The page frame is shared: heading, status chip and groups, the intro line (present in every state), then the page.
  * Detection is the one `useMeshApis` query; the kind lists, the panel and the delete confirm are the v2.4.1 machinery.
  */
-export function MeshView({ context, page, search, focusKey, onFocused, onOpenPage, onOpenKind, onOpenRoutes, onOpenCrds, onOpenResource }: {
+export function MeshView({ context, page, search, focusKey, onFocused, onOpenPage, onOpenKind, onOpenRoutes, onNewRoute, onOpenCrds, onOpenResource }: {
   context: string;
   page: MeshPage;
   /** The TopBar search: filters the kind rows ("Filter kinds…") or the Overview's meshes ("Filter meshes…"). */
@@ -34,6 +34,8 @@ export function MeshView({ context, page, search, focusKey, onFocused, onOpenPag
   onOpenKind: (page: MeshKindOrigin, crd: CRD) => void;
   /** Networking → HTTPRoutes with Mesh routes pressed. */
   onOpenRoutes: () => void;
+  /** "New mesh route…" on the Mesh routes card: the HTTPRoute creator with Service (mesh) preselected. */
+  onNewRoute: () => void;
   /** The CRDs page, optionally with the search prefilled. */
   onOpenCrds: (search?: string) => void;
   /** A Networking view (Gateways, HTTPRoutes). */
@@ -82,7 +84,7 @@ export function MeshView({ context, page, search, focusKey, onFocused, onOpenPag
   } else if (curated) {
     body = (
       <MeshKindPage context={context} mesh={curated} row={row} rows={rows} search={search}
-        onOpenKind={onOpenKind} onOpenRoutes={onOpenRoutes} onOpenOverview={() => onOpenPage("overview")} onOpenCrds={onOpenCrds} onRetry={retry} />
+        onOpenKind={onOpenKind} onOpenRoutes={onOpenRoutes} onNewRoute={onNewRoute} onOpenOverview={() => onOpenPage("overview")} onOpenCrds={onOpenCrds} onRetry={retry} />
     );
   } else {
     body = (
@@ -92,7 +94,7 @@ export function MeshView({ context, page, search, focusKey, onFocused, onOpenPag
   }
 
   return (
-    <div ref={rootRef} aria-busy={loading} className="flex-1 min-h-0 min-w-0 overflow-auto p-4 flex flex-col gap-3">
+    <div ref={rootRef} className="flex-1 min-h-0 min-w-0 overflow-auto p-4 flex flex-col gap-3">
       <p role="status" className="sr-only">{loading ? CHECKING : updated ? UPDATED : ""}</p>
       <div className="flex flex-col gap-1.5">
         <div className="flex flex-wrap items-center gap-2">

@@ -34,6 +34,8 @@ interface TopBarProps {
   search: string;
   onSearch: (s: string) => void;
   onCreateResource?: () => void;
+  /** Kind-specific New menu label when current resource has a guided form. */
+  newResourceLabel?: string;
   onMergeFromFile?: () => void;
   /** The picker's "Manage namespaces" footer link: opens the Namespaces page. Absent: no link. */
   onManageNamespaces?: () => void;
@@ -55,7 +57,7 @@ const ITEM_RING_CLS = "outline-hidden focus-visible:bg-surface-tint/6 focus-visi
 
 export const TopBar = memo(function TopBar({
   ns, setNs, activeResource, mainView = "resources", healthPage = "problems", meshPage = "overview", crdNamespaced, savedSearchKey, savedSearchLabel, currentContext,
-  isFetching, onOpenSwitcher, onRefresh, lastUpdated, search, onSearch, onCreateResource, onMergeFromFile, onManageNamespaces, blockedRing = 0,
+  isFetching, onOpenSwitcher, onRefresh, lastUpdated, search, onSearch, onCreateResource, newResourceLabel, onMergeFromFile, onManageNamespaces, blockedRing = 0,
 }: TopBarProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const newBtnRef = useRef<HTMLButtonElement>(null);
@@ -252,7 +254,7 @@ export const TopBar = memo(function TopBar({
                 onClick={() => pickNew(onCreateResource)}
                 className={`w-full text-left px-3 py-1.5 text-[12px] text-ink hover:bg-surface-tint/6 flex items-center justify-between gap-2 ${ITEM_RING_CLS}`}
               >
-                <span>{activeResource === "helm" ? "Install release…" : activeResource === "ns" ? "New namespace…" : "New resource…"}</span>
+                <span>{activeResource === "helm" ? "Install release…" : activeResource === "ns" ? "New namespace…" : newResourceLabel ?? "New resource…"}</span>
                 <span className="mono text-[10.5px] text-mute">⌘N</span>
               </button>
             )}

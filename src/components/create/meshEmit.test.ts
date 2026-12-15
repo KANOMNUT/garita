@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allWeightsZero, peerAuthEffect, portLevelNote, serialiseDestinationRule, serialiseVirtualService, subsetProblems, vsDestinationErrors, vsMatchError, vsRoutesValid, weightHint, type VsRoute, serialiseHttpRoute, serialisePeerAuthentication, validatePort, validateWeight, type HttpRule } from "./meshEmit";
+import { allWeightsZero, weightShares, peerAuthEffect, portLevelNote, serialiseDestinationRule, serialiseVirtualService, subsetProblems, vsDestinationErrors, vsMatchError, vsRoutesValid, weightHint, type VsRoute, serialiseHttpRoute, serialisePeerAuthentication, validatePort, validateWeight, type HttpRule } from "./meshEmit";
 
 const rule = (backendRefs: HttpRule["backendRefs"]): HttpRule => ({ pathType: "PathPrefix", pathValue: "/", backendRefs });
 
@@ -276,5 +276,18 @@ describe("portLevelNote", () => {
     expect(portLevelNote([])).toBe("");
     expect(portLevelNote(["9080"])).toBe("Port-level mTLS is set for port 9080. It is kept; edit it in the YAML tab.");
     expect(portLevelNote(["9080", "9090"])).toBe("Port-level mTLS is set for ports 9080, 9090. It is kept; edit it in the YAML tab.");
+  });
+});
+
+describe("weightShares", () => {
+  it("shows the relative share, counting a blank weight as 1", () => {
+    expect(weightShares(["90", "10"])).toEqual(["about 90 %", "about 10 %"]);
+    expect(weightShares(["", ""])).toEqual(["about 50 %", "about 50 %"]);
+    expect(weightShares(["3", ""])).toEqual(["about 75 %", "about 25 %"]);
+  });
+  it("says nothing with one backend or a total of 0", () => {
+    expect(weightShares(["50"])).toEqual([""]);
+    expect(weightShares(["0", "0"])).toEqual(["", ""]);
+    expect(weightShares([])).toEqual([]);
   });
 });

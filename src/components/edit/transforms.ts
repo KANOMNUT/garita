@@ -586,7 +586,7 @@ export function seedDestinationRule(live: Obj): DestinationRuleState {
     lbKept: lb?.consistentHash !== undefined
       ? "consistentHash"
       : simple === undefined || simple === null || DR_LB.includes(simple) ? null : String(simple),
-    subsets: subsets.map((x, i) => ({ origIndex: i, name: strOf(x?.name), labels: toEntries(x?.labels) })),
+    subsets: subsets.map((x, i) => ({ origIndex: i, name: strOf(x?.name), labels: toEntries(x?.labels), origName: strOf(x?.name) })),
   };
 }
 

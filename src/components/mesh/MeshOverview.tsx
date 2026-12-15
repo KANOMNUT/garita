@@ -94,7 +94,7 @@ export function MeshOverview({ context, rows, search, onOpenPage, onOpenRoutes, 
 }) {
   const looks = useDisclosure();
   const ns = useNamespaceRows(context);
-  const routes = useMeshRouteCount(context);
+  const routes = useMeshRouteCount(context, rows.find((r) => r.mesh === "gamma")?.state);
   const nsMessage = ns.error ? ((ns.error as any)?.message ?? String(ns.error)) : "";
   const enrolled = useMemo(
     () => (ns.data ? { istio: enrollment(ns.data, "istio"), linkerd: enrollment(ns.data, "linkerd") } : null),

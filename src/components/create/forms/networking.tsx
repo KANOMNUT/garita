@@ -34,6 +34,7 @@ import {
   validatePort,
   validateWeight,
   allWeightsZero,
+  weightShares,
   type HttpParents,
   type HttpParentRef,
   type HttpServiceParent,
@@ -700,13 +701,13 @@ function newHttpBackendRef(): HttpBackendRef {
   return { name: "", port: "80", weight: "" };
 }
 
-function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
+function HttpRouteForm({ context, namespace, onChange, parentKind = "Gateway" }: CreateFormProps) {
   const [name, setName] = useState("");
   const [ns, setNs] = useState(namespace);
   const [labels, setLabels] = useState<Entry[]>([]);
   // One route has one parent type. Each side keeps its own rows, so switching
   // back restores what the user had typed.
-  const [attach, setAttach] = useState<HttpParents["attach"]>("Gateway");
+  const [attach, setAttach] = useState<HttpParents["attach"]>(parentKind);
   const [switchedFrom, setSwitchedFrom] = useState<HttpParents["attach"] | null>(null);
   const [gatewayParents, setGatewayParents] = useState<HttpParentRef[]>([{ name: "", sectionName: "" }]);
   const [serviceParents, setServiceParents] = useState<HttpServiceParent[]>([{ name: "", port: "" }]);
@@ -902,7 +903,7 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
               <RemoveButton onClick={() => removeRule(ri)} title="Remove rule" />
             </div>
             <Section label="Backend Refs" action={<AddButton onClick={() => addBackendRef(ri)} label="add backend" />}>
-              {r.backendRefs.map((b, bi) => (
+              {r.backendRefs.map((b, bi, all) => (
                 <div key={bi} className="flex items-end gap-1.5 mb-1.5">
                   <div className="flex-1">
                     <SelectField
@@ -931,6 +932,7 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
                       error={validateWeight(b.weight)}
                     />
                   </div>
+                  <span className="w-20 pb-2 text-[10.5px] text-mute whitespace-nowrap">{weightShares(all.map((x) => x.weight))[bi]}</span>
                   <RemoveButton onClick={() => removeBackendRef(ri, bi)} />
                 </div>
               ))}

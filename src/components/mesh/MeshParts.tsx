@@ -54,7 +54,8 @@ export function Disclosure({ open, onToggle, controls, children, className = "" 
 /** Loading rows. The page's one polite status line says what is being checked; this block only holds the place. */
 export function MeshSkeleton({ rows, height = "h-9" }: { rows: number; height?: string }) {
   return (
-    <div className="flex flex-col gap-2" aria-hidden>
+    // aria-busy belongs here, not on the page root: the root holds the polite status line, and a busy region may hold its announcements.
+    <div className="flex flex-col gap-2" aria-hidden aria-busy>
       {Array.from({ length: rows }).map((_, i) => <div key={i} className={`${height} rounded-lg bg-surface-tint/4 motion-safe:animate-pulse`} />)}
     </div>
   );

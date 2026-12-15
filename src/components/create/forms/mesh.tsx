@@ -8,6 +8,7 @@ import { validateName, validateNamespace, entryErrors, type Entry } from "../emi
 import { Section, SelectField, TextField, NumberField, KeyValueField, StringListField } from "../fields";
 import {
   DR_HOST_REQUIRED,
+  DR_RENAME_NOTE,
   DR_LB_MODES,
   DR_TLS_HINTS,
   DR_TLS_MODES,
@@ -245,6 +246,9 @@ export function DestinationRuleFields(p: {
             <div className="flex items-end gap-1.5">
               <div className="flex-1">
                 <TextField label="Name" value={r.name} onChange={(v) => update(i, { name: v })} placeholder="v1" error={problems[i].name} mono />
+                {r.origName !== undefined && r.name.trim() !== "" && r.name.trim() !== r.origName && (
+                  <p className="text-[10.5px] text-mute mt-1">{DR_RENAME_NOTE}</p>
+                )}
               </div>
               <RemoveButton onClick={() => p.onSubsets(p.subsets.filter((_, idx) => idx !== i))} title="Remove subset" />
             </div>

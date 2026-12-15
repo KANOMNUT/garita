@@ -35,6 +35,9 @@ const KIND_LABELS: Record<string, string> = {
   "networking.istio.io/Gateway": "Istio Gateway",
   "policy.linkerd.io/HTTPRoute": "Linkerd HTTPRoute",
   "gateway.networking.k8s.io/HTTPRoute": "HTTPRoute (Gateway API)",
+  // Both meshes ship an AuthorizationPolicy: on a cluster with both, "Delete AuthorizationPolicy foo" would be ambiguous.
+  "security.istio.io/AuthorizationPolicy": "Istio AuthorizationPolicy",
+  "policy.linkerd.io/AuthorizationPolicy": "Linkerd AuthorizationPolicy",
 };
 export function meshKindLabel(group: string, kind: string): string {
   return KIND_LABELS[`${group}/${kind}`] ?? kind;

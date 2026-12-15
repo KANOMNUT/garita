@@ -84,6 +84,17 @@ export function serialiseHttpRoute(
 
 // ── field checks (create and edit forms share them) ──────────────────────
 
+/**
+ * The "about 90 %" text beside each weight of a rule, one entry per backend ("" for none). Weights are relative, and a
+ * blank weight is the Gateway API default of 1. Nothing with fewer than two backends, or when the total is 0.
+ */
+export function weightShares(weights: string[]): string[] {
+  if (weights.length < 2) return weights.map(() => "");
+  const w = weights.map((x) => (/^\d+$/.test(x.trim()) ? Number(x.trim()) : 1));
+  const total = w.reduce((a, b) => a + b, 0);
+  return total === 0 ? w.map(() => "") : w.map((n) => `about ${Math.round((n / total) * 100)} %`);
+}
+
 /** "" when blank (the field is optional) or a whole number from 1 to 65535. */
 export function validatePort(v: string): string {
   const t = v.trim();
@@ -192,7 +203,14 @@ export const DR_SUBSET_LABEL = "Add at least one label to each subset.";
 export const DR_SUBSET_NAME = "Name each subset.";
 
 /** One subset row. `origIndex` is the element's index in the live `spec.subsets` (edit); null for a row the user added. */
-export type DrSubset = { origIndex: number | null; name: string; labels: Entry[] };
+export type DrSubset = {
+  origIndex: number | null;
+  name: string;
+  labels: Entry[];
+  /** Edit only: the live name of an existing subset, for the rename note. */
+  origName?: string;
+};
+export const DR_RENAME_NOTE = "VirtualServices that use this subset keep the old name.";
 
 /**
  * A new row the user has not filled in (no name, no label key) is dropped, not an error. An existing row always counts:

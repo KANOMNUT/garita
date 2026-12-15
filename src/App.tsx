@@ -47,11 +47,13 @@ import {
   RESOURCE_QUERY_KEY, HEALTH_QUERY_KEY, HEALTH_PAGES, MESH_PAGES, MESH_QUERY_KEY,
   type HealthPage, type MainView, type MeshKindOrigin, type MeshPage,
 } from "./utils/resourceQueryKey";
-import type { RouteFilter } from "./utils/mesh";
+import { meshKindLabel, type RouteFilter } from "./utils/mesh";
 import { MeshView } from "./components/mesh/MeshView";
 import { ProblemsPage } from "./components/health/ProblemsPage";
 import { savedSearchKey } from "./utils/savedSearches";
 import { proxyLabel } from "./utils/proxyLabel";
+import { CREATE_FORM, MESH_CREATE_FORM } from "./components/create/registry";
+import { RESOURCE_TEMPLATE, type CreatableKind } from "./utils/resourceTemplates";
 import { JournalPage } from "./components/JournalPage";
 import { WhoCanPage } from "./components/WhoCanPage";
 import { UnusedPage } from "./components/health/UnusedPage";
@@ -245,6 +247,7 @@ function AppInner() {
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [creatorOpen, setCreatorOpen] = useState(false);
+  const [creatorParentKind, setCreatorParentKind] = useState<"Gateway" | "Service" | undefined>();
   // The namespace the typed delete confirm is open for (row trash on the Namespaces page, or the panel header trash).
   const [nsToDelete, setNsToDelete] = useState<string | null>(null);
   const [mergeFromFileOpen, setMergeFromFileOpen] = useState(false);
@@ -413,7 +416,10 @@ function AppInner() {
       return;
     }
     if (activeResource === "helm") setHelmInstallOpen(true);
-    else setCreatorOpen(true);
+    else {
+      setCreatorParentKind(undefined);
+      setCreatorOpen(true);
+    }
   }, [activeResource, identity.readOnly, mainView]);
 
   const openHealth = useCallback((page: HealthPage) => {
@@ -475,6 +481,15 @@ function AppInner() {
     setActiveResource("httproute");
     setNamespace("all");
     setRouteFilter("mesh");
+  }, [setActiveResource]);
+  const openNewMeshRoute = useCallback(() => {
+    setActiveResource("httproute");
+    setNamespace("all");
+    setRouteFilter("mesh");
+    setSearch("");
+    setMainView("resources");
+    setCreatorParentKind("Service");
+    setCreatorOpen(true);
   }, [setActiveResource]);
   // "Open CRDs" from the mesh pages, optionally with the search prefilled. Already on the CRDs page (hidden): set the search here,
   // because no effect fires and a pending navigateSearchRef would wait for the next, unrelated, navigation.
@@ -715,6 +730,13 @@ function AppInner() {
             crdNamespaced={crdTarget?.scope === "Namespaced"}
             savedSearchKey={savedSearchKey(activeResource, crdTarget?.name)}
             savedSearchLabel={activeResource === "crd-instances" ? crdTarget?.name : undefined}
+            newResourceLabel={mainView !== "resources" ? undefined : activeResource === "crd-instances"
+              ? crdTarget && MESH_CREATE_FORM[crdTarget.name]
+                ? `New ${meshKindLabel(crdTarget.group, crdTarget.kind)}…`
+                : undefined
+              : activeResource !== "ns" && CREATE_FORM[activeResource as CreatableKind]
+                ? `New ${RESOURCE_TEMPLATE[activeResource as CreatableKind]?.kind ?? activeResource}…`
+                : undefined}
             currentContext={currentContext}
             isFetching={isFetching}
             onOpenSwitcher={() => setSwitcherOpen(true)}
@@ -766,6 +788,7 @@ function AppInner() {
               onOpenPage={openMesh}
               onOpenKind={openMeshKind}
               onOpenRoutes={openMeshRoutes}
+              onNewRoute={openNewMeshRoute}
               onOpenCrds={openCrdsPage}
               onOpenResource={setActiveResource}
             />
@@ -1193,6 +1216,8 @@ function AppInner() {
         resourceType={activeResource}
         namespace={namespace}
         crd={activeResource === "crd-instances" ? crdTarget ?? undefined : undefined}
+        parentKind={creatorParentKind}
+        onCreated={(name) => setSearch(name)}
       />
       <MergeFromFileModal
         open={mergeFromFileOpen}

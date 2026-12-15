@@ -15,7 +15,7 @@ const CILIUM_CAVEAT =
  * The page of one curated mesh (Istio, Linkerd, Cilium): its state, its namespaces, its kinds in the mesh's own groupings, and
  * the mesh routes card. Header (title, status chip, groups) and the intro line are the dispatcher's.
  */
-export function MeshKindPage({ context, mesh, row, rows, search, onOpenKind, onOpenRoutes, onOpenOverview, onOpenCrds, onRetry }: {
+export function MeshKindPage({ context, mesh, row, rows, search, onOpenKind, onOpenRoutes, onNewRoute, onOpenOverview, onOpenCrds, onRetry }: {
   context: string;
   mesh: CuratedMesh;
   /** This mesh's detection row; undefined only if the backend sent none. */
@@ -24,6 +24,7 @@ export function MeshKindPage({ context, mesh, row, rows, search, onOpenKind, onO
   search: string;
   onOpenKind: (page: MeshKindOrigin, crd: CRD) => void;
   onOpenRoutes: () => void;
+  onNewRoute: () => void;
   onOpenOverview: () => void;
   onOpenCrds: (search?: string) => void;
   onRetry: () => void;
@@ -72,7 +73,7 @@ export function MeshKindPage({ context, mesh, row, rows, search, onOpenKind, onO
           <button type="button" onClick={() => onOpenCrds("cilium.io")} className={`text-accent hover:underline rounded-xs ${FOCUS}`}>Open CRDs</button>
         </p>
       )}
-      <MeshRoutesCard context={context} onOpenRoutes={onOpenRoutes} />
+      <MeshRoutesCard context={context} gatewayApi={rows.find((r) => r.mesh === "gamma")?.state} onOpenRoutes={onOpenRoutes} onNewRoute={onNewRoute} />
     </>
   );
 }

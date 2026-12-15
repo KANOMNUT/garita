@@ -41,6 +41,8 @@ export interface CreateFormProps {
   context: string;
   namespace: string; // "" for cluster-scoped forms
   onChange: (yaml: string, valid: boolean) => void;
+  /** HTTPRoute's creator entry point may preselect a Service parent. */
+  parentKind?: "Gateway" | "Service";
 }
 
 export type CreateForm = (props: CreateFormProps) => JSX.Element;
