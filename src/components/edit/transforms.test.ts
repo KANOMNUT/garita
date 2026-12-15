@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { vsRoutesValid } from "../create/meshEmit";
+import { subsetProblems, vsHostsOk, vsRoutesValid } from "../create/meshEmit";
 import { mergePatch } from "./patch";
 import {
   buildConfigMapNext,
@@ -489,6 +489,19 @@ describe("destinationrule", () => {
     expect(mergePatch(live, none)).toEqual({ spec: { subsets: null } });
   });
 
+  it("a live subset without labels is not a problem, a new row without one is (S2)", () => {
+    const bare = { spec: { host: "r", subsets: [{ name: "all" }] } };
+    const s = seedDestinationRule(bare);
+    expect(s.subsets[0].labelsOptional).toBe(true);
+    expect(subsetProblems(s.subsets)).toEqual([{ name: "", labels: "" }]);
+    expect(mergePatch(bare, buildDestinationRuleNext(bare, s))).toBeUndefined();
+    // A live subset that has labels, and a new row, still need one.
+    const labelled = seedDestinationRule(live).subsets[0];
+    labelled.labels = [{ key: "", value: "" }];
+    expect(subsetProblems([labelled])[0].labels).not.toBe("");
+    expect(subsetProblems([{ origIndex: null, name: "v9", labels: [{ key: "", value: "" }] }])[0].labels).not.toBe("");
+  });
+
   it("never mutates live", () => {
     const frozen = JSON.stringify(live);
     edit((s) => { s.tlsMode = ""; s.subsets.splice(1, 1); });
@@ -666,6 +679,27 @@ describe("virtualservice", () => {
   it("edits hosts and gateways, and omits gateways when emptied", () => {
     const next = edit((s) => { s.hosts = ["reviews", " ", "*.example.com"]; s.gateways = []; });
     expect(mergePatch(live, next)).toEqual({ spec: { hosts: ["reviews", "*.example.com"], gateways: null } });
+  });
+
+  it("a delegate VirtualService has no host and the form does not demand one (S1)", () => {
+    const delegate = { spec: { http: [{ match: [{ uri: { prefix: "/a" } }], route: [{ destination: { host: "a" } }] }] } };
+    const s = seedVirtualService(delegate);
+    expect(s.hostsOptional).toBe(true);
+    expect(vsHostsOk(s.hosts, s.hostsOptional)).toBe(true);
+    expect(mergePatch(delegate, buildVirtualServiceNext(delegate, s))).toBeUndefined();
+    // An object that has a host still needs one.
+    const withHost = seedVirtualService(live);
+    expect(withHost.hostsOptional).toBe(false);
+    withHost.hosts = [" "];
+    expect(vsHostsOk(withHost.hosts, withHost.hostsOptional)).toBe(false);
+  });
+
+  it("a live `match: []` is the same as no match: an untouched form yields no patch (N1)", () => {
+    const empty = { spec: { hosts: ["a"], http: [{ match: [], route: [{ destination: { host: "a" } }] }] } };
+    expect(mergePatch(empty, buildVirtualServiceNext(empty, seedVirtualService(empty)))).toBeUndefined();
+    // A real change still goes through.
+    const next = edit((s) => { s.routes[0].matchType = "exact"; s.routes[0].matchValue = "/x"; }, empty);
+    expect(mergePatch(empty, next)).toEqual({ spec: { http: [{ match: [{ uri: { exact: "/x" } }], route: [{ destination: { host: "a" } }] }] } });
   });
 
   it("never mutates live", () => {

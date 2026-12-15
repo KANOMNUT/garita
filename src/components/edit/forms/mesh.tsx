@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import type { EditFormProps } from "../registry";
 import { entryErrors, type Entry } from "../../create/emit";
-import { DR_HOST_REQUIRED, MTLS_MODES, portLevelNote, vsRoutesValid, type DrSubset, type PeerAuthScope, type VsRoute } from "../../create/meshEmit";
+import { DR_HOST_REQUIRED, MTLS_MODES, portLevelNote, vsHostsOk, vsRoutesValid, type DrSubset, type PeerAuthScope, type VsRoute } from "../../create/meshEmit";
 import { DestinationRuleFields, PeerAuthFields, VirtualServiceFields, destinationRuleValid } from "../../create/forms/mesh";
 import { useServices } from "../../../hooks/useResources";
 import {
@@ -100,12 +100,13 @@ export function VirtualServiceEditForm({ context, namespace, live, onChange }: E
   const [gateways, setGateways] = useState<string[]>(() => seedVirtualService(live).gateways);
   const [routes, setRoutes] = useState<VsRoute[]>(() => seedVirtualService(live).routes);
   const [hasTcpTls] = useState(() => seedVirtualService(live).hasTcpTls);
+  const [hostsOptional] = useState(() => seedVirtualService(live).hostsOptional);
 
   const { data: services = [] } = useServices(context, namespace);
-  const valid = hosts.some((h) => h.trim() !== "") && vsRoutesValid(routes, hasTcpTls);
+  const valid = vsHostsOk(hosts, hostsOptional) && vsRoutesValid(routes, hasTcpTls);
 
   useEffect(() => {
-    onChange(buildVirtualServiceNext(live, { hosts, gateways, routes, hasTcpTls }), valid);
+    onChange(buildVirtualServiceNext(live, { hosts, gateways, routes, hasTcpTls, hostsOptional }), valid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hosts, gateways, routes]);
 
@@ -121,6 +122,7 @@ export function VirtualServiceEditForm({ context, namespace, live, onChange }: E
         onRoutes={setRoutes}
         touched
         hasTcpTls={hasTcpTls}
+        hostsOptional={hostsOptional}
         rewriteNote
       />
     </div>

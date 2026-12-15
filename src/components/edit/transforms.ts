@@ -586,7 +586,11 @@ export function seedDestinationRule(live: Obj): DestinationRuleState {
     lbKept: lb?.consistentHash !== undefined
       ? "consistentHash"
       : simple === undefined || simple === null || DR_LB.includes(simple) ? null : String(simple),
-    subsets: subsets.map((x, i) => ({ origIndex: i, name: strOf(x?.name), labels: toEntries(x?.labels), origName: strOf(x?.name) })),
+    subsets: subsets.map((x, i) => {
+      const labels = toEntries(x?.labels);
+      // `labels` is optional in the API: a live subset without any is saved as it is, not blocked for lacking one.
+      return { origIndex: i, name: strOf(x?.name), labels, origName: strOf(x?.name), labelsOptional: labels.length === 0 };
+    }),
   };
 }
 
@@ -660,6 +664,8 @@ export type VirtualServiceState = {
   routes: VsRoute[];
   /** The live object has `tcp` or `tls` routes: the form does not touch them. */
   hasTcpTls: boolean;
+  /** The live object has no host: a delegate VirtualService, which Istio requires to have none. The form then needs no host. */
+  hostsOptional: boolean;
 };
 
 const VS_MATCH_KEYS = ["prefix", "exact", "regex"];
@@ -685,6 +691,7 @@ export function seedVirtualService(live: Obj): VirtualServiceState {
   return {
     hosts: Array.isArray(live.spec?.hosts) ? live.spec.hosts.map(String) : [],
     gateways: Array.isArray(live.spec?.gateways) ? live.spec.gateways.map(String) : [],
+    hostsOptional: !Array.isArray(live.spec?.hosts) || live.spec.hosts.length === 0,
     hasTcpTls: Array.isArray(live.spec?.tcp) && live.spec.tcp.length > 0 || Array.isArray(live.spec?.tls) && live.spec.tls.length > 0,
     routes: http.map((h, i) => {
       const match: any[] = Array.isArray(h?.match) ? h.match : [];
@@ -739,7 +746,8 @@ export function buildVirtualServiceNext(live: Obj, s: VirtualServiceState): Obj 
       const el: Obj = r.origIndex !== null && orig[r.origIndex] ? orig[r.origIndex] : {};
       if (r.matchKept === null) {
         const wanted = r.matchType === "" ? undefined : [{ uri: { [r.matchType]: r.matchValue.trim() } }];
-        if (!sameJson(wanted, el.match)) {
+        // A live `match: []` means the same as no match: an untouched form must not turn it into a patch.
+        if (!sameJson(wanted ?? [], el.match ?? [])) {
           if (wanted) el.match = wanted;
           else delete el.match;
         }

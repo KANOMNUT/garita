@@ -209,6 +209,8 @@ export type DrSubset = {
   labels: Entry[];
   /** Edit only: the live name of an existing subset, for the rename note. */
   origName?: string;
+  /** Edit only: the live subset has no labels (the field is optional), so the form does not demand one. */
+  labelsOptional?: boolean;
 };
 export const DR_RENAME_NOTE = "VirtualServices that use this subset keep the old name.";
 
@@ -229,7 +231,7 @@ export function subsetProblems(rows: DrSubset[]): SubsetProblems[] {
     const active = activeSubsets([r]).length > 0;
     if (!active) return { name: "", labels: "" };
     const name = names[i] === "" ? DR_SUBSET_NAME : names.filter((n) => n === names[i]).length > 1 ? DR_SUBSET_UNIQUE : "";
-    const labels = r.labels.some((l) => l.key.trim() !== "") ? "" : DR_SUBSET_LABEL;
+    const labels = r.labelsOptional || r.labels.some((l) => l.key.trim() !== "") ? "" : DR_SUBSET_LABEL;
     return { name, labels };
   });
 }
@@ -269,6 +271,10 @@ export const VS_MATCH_TYPES = ["prefix", "exact", "regex"] as const;
 export const VS_ANY_REQUEST = "Any request";
 
 export const VS_HOSTS_REQUIRED = "Add at least one host, for example reviews or *.example.com.";
+/** A VirtualService needs a host, except a delegate one (edit: the live object has none; Istio requires it empty there). */
+export function vsHostsOk(hosts: string[], hostsOptional = false): boolean {
+  return hostsOptional || hosts.some((h) => h.trim() !== "");
+}
 export const VS_ROUTES_REQUIRED = "Add at least one route.";
 export const VS_MATCH_REQUIRED = "Enter a path or leave the match empty.";
 export const VS_DESTINATION_HOST = "Pick a destination host.";

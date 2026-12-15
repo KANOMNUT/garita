@@ -32,6 +32,7 @@ import {
   isBlankRoute,
   serialiseVirtualService,
   vsDestinationErrors,
+  vsHostsOk,
   vsMatchError,
   vsRoutesValid,
   weightHint,
@@ -340,6 +341,8 @@ export function VirtualServiceFields(p: {
   touched: boolean;
   /** Edit only: the live object has tcp or tls routes. */
   hasTcpTls?: boolean;
+  /** Edit only: a delegate VirtualService has no host, so none is required. */
+  hostsOptional?: boolean;
   /** Edit only: the fixed note above the list that is rewritten whole. */
   rewriteNote?: boolean;
 }) {
@@ -351,7 +354,7 @@ export function VirtualServiceFields(p: {
     <>
       <div>
         <StringListField label="Hosts" values={p.hosts} onChange={p.onHosts} placeholder="reviews" />
-        {p.touched && !p.hosts.some((h) => h.trim() !== "") && <p className="text-[10.5px] text-bad mt-1">{VS_HOSTS_REQUIRED}</p>}
+        {p.touched && !vsHostsOk(p.hosts, p.hostsOptional) && <p className="text-[10.5px] text-bad mt-1">{VS_HOSTS_REQUIRED}</p>}
       </div>
       <div>
         <StringListField label="Gateways" values={p.gateways} onChange={p.onGateways} placeholder="mesh" />
