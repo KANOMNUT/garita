@@ -24,9 +24,22 @@ import {
   metadata,
   doc,
   emitPorts,
+  pad,
+  mergeDash,
   type Entry,
   type PortEntry,
 } from "../emit";
+import {
+  serialiseHttpRoute,
+  validatePort,
+  validateWeight,
+  allWeightsZero,
+  type HttpParents,
+  type HttpParentRef,
+  type HttpServiceParent,
+  type HttpBackendRef,
+  type HttpRule,
+} from "../meshEmit";
 import { Section, TextField, NumberField, SelectField, CheckField, KeyValueField, StringListField, PortListField } from "../fields";
 import {
   useNamespaces,
@@ -62,23 +75,6 @@ function RemoveButton(p: { onClick: () => void; title?: string }) {
       <Trash2 size={12} />
     </button>
   );
-}
-
-// ─── line-emission helpers (pure, no React) ────────────────────────────────
-
-function pad(n: number): string {
-  return " ".repeat(n);
-}
-
-// Merges a dash prefix ("  - ") with the first line of a kv()/emitMap()
-// result, keeping any subsequent lines (a multi-line block scalar, or a
-// non-empty map's body) at their already-correct absolute indentation.
-// Needed everywhere a dash-list item's first field is a STRING value that
-// isn't pre-validated (host, path, a dropdown name with allowCustom) — kv()
-// may emit a block scalar for those, which a bare template-literal dash line
-// can't represent.
-function mergeDash(prefix: string, kvLines: string[]): string[] {
-  return [`${prefix}${kvLines[0].trimStart()}`, ...kvLines.slice(1)];
 }
 
 // ── svc ──────────────────────────────────────────────────────────────────
@@ -692,56 +688,13 @@ function GwForm({ context, namespace, onChange }: CreateFormProps) {
 }
 
 // ── httproute ────────────────────────────────────────────────────────────
+// The emitter and the field checks live in ../meshEmit.ts (React-free, so
+// scripts/check-emit.ts can run them).
 
-type HttpParentRef = { name: string; sectionName: string };
-type HttpBackendRef = { name: string; port: string; weight: string };
-type HttpRule = { pathType: string; pathValue: string; backendRefs: HttpBackendRef[] };
-
-function emitParentRef(pr: HttpParentRef, indent: number): string[] {
-  const keyCol = indent + 2;
-  const lines = mergeDash(`${pad(indent)}- `, kv("name", pr.name.trim(), keyCol));
-  if (pr.sectionName.trim()) lines.push(...kv("sectionName", pr.sectionName.trim(), keyCol));
-  return lines;
-}
-
-function emitBackendRef(b: HttpBackendRef, indent: number): string[] {
-  const keyCol = indent + 2;
-  const lines = mergeDash(`${pad(indent)}- `, kv("name", b.name.trim(), keyCol));
-  lines.push(...kvRaw("port", b.port.trim(), keyCol));
-  if (b.weight.trim()) lines.push(...kvRaw("weight", b.weight.trim(), keyCol));
-  return lines;
-}
-
-function emitHttpRule(r: HttpRule, indent: number): string[] {
-  const matchesKeyCol = indent + 2;
-  const pathDashCol = matchesKeyCol + 2;
-  const pathKeyCol = pathDashCol + 2;
-  const typeValueCol = pathKeyCol + 2;
-  const lines = [`${pad(indent)}- matches:`];
-  lines.push(`${pad(pathDashCol)}- path:`);
-  lines.push(...kvRaw("type", r.pathType, typeValueCol));
-  lines.push(...kv("value", r.pathValue.trim() || "/", typeValueCol));
-  lines.push(`${pad(matchesKeyCol)}backendRefs:`);
-  for (const b of r.backendRefs) lines.push(...emitBackendRef(b, matchesKeyCol + 2));
-  return lines;
-}
-
-function serialiseHttpRoute(
-  name: string,
-  ns: string,
-  labels: Entry[],
-  parentRefs: HttpParentRef[],
-  hostnames: string[],
-  rules: HttpRule[],
-): string {
-  const head = ["apiVersion: gateway.networking.k8s.io/v1", "kind: HTTPRoute", ...metadata(name, ns, labels), "spec:"];
-  const spec: string[] = [`${pad(2)}parentRefs:`];
-  for (const pr of parentRefs) spec.push(...emitParentRef(pr, 4));
-  spec.push(...emitList("hostnames", hostnames.filter((h) => h.trim() !== ""), 2));
-  spec.push(`${pad(2)}rules:`);
-  for (const r of rules) spec.push(...emitHttpRule(r, 4));
-  return doc([head, spec]);
-}
+const ATTACH_OPTIONS: [HttpParents["attach"], string][] = [
+  ["Gateway", "Gateway (ingress)"],
+  ["Service", "Service (mesh)"],
+];
 
 function newHttpBackendRef(): HttpBackendRef {
   return { name: "", port: "80", weight: "" };
@@ -751,11 +704,19 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
   const [name, setName] = useState("");
   const [ns, setNs] = useState(namespace);
   const [labels, setLabels] = useState<Entry[]>([]);
-  const [parentRefs, setParentRefs] = useState<HttpParentRef[]>([{ name: "", sectionName: "" }]);
+  // One route has one parent type. Each side keeps its own rows, so switching
+  // back restores what the user had typed.
+  const [attach, setAttach] = useState<HttpParents["attach"]>("Gateway");
+  const [switchedFrom, setSwitchedFrom] = useState<HttpParents["attach"] | null>(null);
+  const [gatewayParents, setGatewayParents] = useState<HttpParentRef[]>([{ name: "", sectionName: "" }]);
+  const [serviceParents, setServiceParents] = useState<HttpServiceParent[]>([{ name: "", port: "" }]);
   const [hostnames, setHostnames] = useState<string[]>([]);
   const [rules, setRules] = useState<HttpRule[]>([
     { pathType: "PathPrefix", pathValue: "/", backendRefs: [newHttpBackendRef()] },
   ]);
+  // A "required" message waits until the user has touched that part of the form.
+  const [parentsTouched, setParentsTouched] = useState(false);
+  const [rulesTouched, setRulesTouched] = useState(false);
 
   const { data: namespaces = [], isLoading: nsLoading } = useNamespaces(context);
   const { data: gateways = [] } = useGateways(context, ns);
@@ -765,31 +726,61 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
 
   const nameError = validateName(name);
   const namespaceError = validateNamespace(ns);
-  const hasParent = parentRefs.some((p) => p.name.trim() !== "");
+  const parentsOk =
+    attach === "Gateway"
+      ? gatewayParents.some((p) => p.name.trim() !== "")
+      : serviceParents.length > 0 && serviceParents.every((p) => p.name.trim() !== "" && !validatePort(p.port));
   const hasRule = rules.some((r) => r.backendRefs.some((b) => b.name.trim() !== "" && b.port.trim() !== ""));
-  const valid = !nameError && !namespaceError && !entryErrors(labels, "label").some(Boolean) && hasParent && hasRule;
+  const backendsOk = rules.every(
+    (r) =>
+      r.backendRefs.every((b) => !validatePort(b.port) && !validateWeight(b.weight)) &&
+      !allWeightsZero(r.backendRefs.map((b) => b.weight)),
+  );
+  const valid = !nameError && !namespaceError && !entryErrors(labels, "label").some(Boolean) && parentsOk && hasRule && backendsOk;
 
   useEffect(() => {
-    onChange(serialiseHttpRoute(name, ns, labels, parentRefs, hostnames, rules), valid);
+    const parents: HttpParents =
+      attach === "Service" ? { attach, refs: serviceParents } : { attach, refs: gatewayParents };
+    onChange(serialiseHttpRoute(name, ns, labels, parents, hostnames, rules), valid);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, ns, labels, parentRefs, hostnames, rules]);
+  }, [name, ns, labels, attach, gatewayParents, serviceParents, hostnames, rules]);
 
-  const updateParentRef = (i: number, patch: Partial<HttpParentRef>) =>
-    setParentRefs(parentRefs.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
-  const removeParentRef = (i: number) => setParentRefs(parentRefs.filter((_, idx) => idx !== i));
-  const addParentRef = () => setParentRefs([...parentRefs, { name: "", sectionName: "" }]);
+  const switchAttach = (to: HttpParents["attach"]) => {
+    if (to === attach) return;
+    setSwitchedFrom(attach);
+    setParentsTouched(false);
+    setAttach(to);
+  };
 
-  const updateRule = (i: number, patch: Partial<HttpRule>) =>
+  const updateGateway = (i: number, patch: Partial<HttpParentRef>) => {
+    setParentsTouched(true);
+    setGatewayParents(gatewayParents.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
+  };
+  const removeGateway = (i: number) => setGatewayParents(gatewayParents.filter((_, idx) => idx !== i));
+  const addGateway = () => setGatewayParents([...gatewayParents, { name: "", sectionName: "" }]);
+
+  const updateService = (i: number, patch: Partial<HttpServiceParent>) => {
+    setParentsTouched(true);
+    setServiceParents(serviceParents.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
+  };
+  const removeService = (i: number) => setServiceParents(serviceParents.filter((_, idx) => idx !== i));
+  const addService = () => setServiceParents([...serviceParents, { name: "", port: "" }]);
+
+  const updateRule = (i: number, patch: Partial<HttpRule>) => {
+    setRulesTouched(true);
     setRules(rules.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
+  };
   const removeRule = (i: number) => setRules(rules.filter((_, idx) => idx !== i));
   const addRule = () => setRules([...rules, { pathType: "PathPrefix", pathValue: "/", backendRefs: [newHttpBackendRef()] }]);
 
-  const updateBackendRef = (ri: number, bi: number, patch: Partial<HttpBackendRef>) =>
+  const updateBackendRef = (ri: number, bi: number, patch: Partial<HttpBackendRef>) => {
+    setRulesTouched(true);
     setRules(
       rules.map((r, idx) =>
         idx !== ri ? r : { ...r, backendRefs: r.backendRefs.map((b, bidx) => (bidx === bi ? { ...b, ...patch } : b)) },
       ),
     );
+  };
   const removeBackendRef = (ri: number, bi: number) =>
     setRules(rules.map((r, idx) => (idx !== ri ? r : { ...r, backendRefs: r.backendRefs.filter((_, bidx) => bidx !== bi) })));
   const addBackendRef = (ri: number) =>
@@ -802,27 +793,85 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
         <SelectField label="Namespace" value={ns} onChange={setNs} options={namespaces} loading={nsLoading} allowCustom />
       </div>
       <KeyValueField keyKind="label" label="Labels" entries={labels} onChange={setLabels} keyPlaceholder="key" valuePlaceholder="value" />
-      <Section label="Parent Refs" action={<AddButton onClick={addParentRef} label="add parent" />}>
-        {parentRefs.map((pr, i) => (
-          <div key={i} className="flex items-end gap-1.5 mb-1.5">
-            <div className="flex-1">
-              <SelectField label="Gateway" value={pr.name} onChange={(v) => updateParentRef(i, { name: v })} options={gatewayNames} allowCustom />
-            </div>
-            <div className="flex-1">
-              <TextField
-                label="Section Name"
-                value={pr.sectionName}
-                onChange={(v) => updateParentRef(i, { sectionName: v })}
-                placeholder="(optional)"
-                mono
-              />
-            </div>
-            <RemoveButton onClick={() => removeParentRef(i)} />
+      <div>
+        <div className="flex items-center gap-2">
+          <span className="text-[10.5px] text-mute uppercase tracking-wider">Attach to</span>
+          <div role="group" aria-label="Attach to" className="flex items-center gap-1 bg-card/70 ring-1 ring-edge rounded-md p-0.5 shrink-0">
+            {ATTACH_OPTIONS.map(([a, label]) => (
+              <button
+                key={a}
+                type="button"
+                onClick={() => switchAttach(a)}
+                aria-pressed={attach === a}
+                className={`px-2 h-6 text-[11.5px] rounded whitespace-nowrap outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70 ${
+                  attach === a ? "bg-surface-tint/8 text-ink ring-1 ring-edge-strong" : "text-mute hover:text-ink"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
           </div>
-        ))}
-      </Section>
-      <StringListField label="Hostnames" values={hostnames} onChange={setHostnames} placeholder="example.com" />
+        </div>
+        {switchedFrom && (
+          <p role="status" className="text-[10.5px] text-mute mt-1">
+            Parents for {switchedFrom} are kept if you switch back.
+          </p>
+        )}
+      </div>
+      {attach === "Gateway" ? (
+        <Section label="Parent Refs" action={<AddButton onClick={addGateway} label="add parent" />}>
+          {gatewayParents.map((pr, i) => (
+            <div key={i} className="flex items-end gap-1.5 mb-1.5">
+              <div className="flex-1">
+                <SelectField label="Gateway" value={pr.name} onChange={(v) => updateGateway(i, { name: v })} options={gatewayNames} allowCustom />
+              </div>
+              <div className="flex-1">
+                <TextField
+                  label="Section Name"
+                  value={pr.sectionName}
+                  onChange={(v) => updateGateway(i, { sectionName: v })}
+                  placeholder="(optional)"
+                  mono
+                />
+              </div>
+              <RemoveButton onClick={() => removeGateway(i)} />
+            </div>
+          ))}
+        </Section>
+      ) : (
+        <Section label="Parent Refs" action={<AddButton onClick={addService} label="add parent" />}>
+          {serviceParents.map((sp, i) => (
+            <div key={i} className="flex items-end gap-1.5 mb-1.5">
+              <div className="flex-1">
+                <SelectField
+                  label="Service"
+                  value={sp.name}
+                  onChange={(v) => updateService(i, { name: v })}
+                  options={serviceNames}
+                  allowCustom
+                  error={parentsTouched && sp.name.trim() === "" ? "Pick a Service to attach to." : ""}
+                />
+              </div>
+              <div className="w-24">
+                <NumberField
+                  label="Port"
+                  value={sp.port}
+                  onChange={(v) => updateService(i, { port: v })}
+                  placeholder="(optional)"
+                  error={validatePort(sp.port)}
+                />
+              </div>
+              <RemoveButton onClick={() => removeService(i)} />
+            </div>
+          ))}
+          <p className="text-[10.5px] text-mute">Attach to one port of the Service. Leave empty for all ports.</p>
+        </Section>
+      )}
+      {attach === "Gateway" && <StringListField label="Hostnames" values={hostnames} onChange={setHostnames} placeholder="example.com" />}
       <Section label="Rules" action={<AddButton onClick={addRule} label="add rule" />}>
+        {rulesTouched && !hasRule && (
+          <p className="text-[10.5px] text-bad mb-1.5">Add at least one backend with a Service and a port.</p>
+        )}
         {rules.map((r, ri) => (
           <div key={ri} className="rounded-lg bg-card/50 ring-1 ring-edge p-2 mb-2 flex flex-col gap-2">
             <div className="flex items-end gap-1.5">
@@ -852,14 +901,29 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
                     />
                   </div>
                   <div className="w-20">
-                    <NumberField label="Port" value={b.port} onChange={(v) => updateBackendRef(ri, bi, { port: v })} placeholder="80" />
+                    <NumberField
+                      label="Port"
+                      value={b.port}
+                      onChange={(v) => updateBackendRef(ri, bi, { port: v })}
+                      placeholder="80"
+                      error={validatePort(b.port)}
+                    />
                   </div>
                   <div className="w-24">
-                    <NumberField label="Weight" value={b.weight} onChange={(v) => updateBackendRef(ri, bi, { weight: v })} placeholder="(optional)" />
+                    <NumberField
+                      label="Weight"
+                      value={b.weight}
+                      onChange={(v) => updateBackendRef(ri, bi, { weight: v })}
+                      placeholder="(optional)"
+                      error={validateWeight(b.weight)}
+                    />
                   </div>
                   <RemoveButton onClick={() => removeBackendRef(ri, bi)} />
                 </div>
               ))}
+              {allWeightsZero(r.backendRefs.map((b) => b.weight)) && (
+                <p className="text-[10.5px] text-bad">At least one backend needs a weight above 0.</p>
+              )}
             </Section>
           </div>
         ))}

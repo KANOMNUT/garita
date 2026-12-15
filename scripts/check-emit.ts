@@ -22,6 +22,8 @@ import {
   validateLabelKey,
   emitResources,
 } from "../src/components/create/emit.ts";
+import { serialiseHttpRoute } from "../src/components/create/meshEmit.ts";
+import { seedHttpRoute, buildHttpRouteNext } from "../src/components/edit/transforms.ts";
 import { mergePatch, applyMergePatch } from "../src/components/edit/patch.ts";
 import { quantityToBytes, splitQuantity, unitMultiplier, validateQuantity } from "../src/components/edit/quantity.ts";
 import { previewRows } from "../src/utils/mergePreview.ts";
@@ -1070,6 +1072,156 @@ import type { DrainPodPreview, DrainPreview } from "../src/types/k8s.ts";
     sortRows([row("d", "evicted"), row("c", "waiting"), row("b", "evicting"), row("a", "blocked")]).map((r) => r.status),
     ["blocked", "evicting", "waiting", "evicted"],
   );
+}
+
+// ── Case 34 — HTTPRoute, Gateway parent: byte-identical output (v2.6.0 F2a) ──
+// The two literals are the output of the pre-v2.6.0 serialiseHttpRoute (it
+// lived in create/forms/networking.tsx, a JSX file this script cannot
+// import), taken from the real function before it moved to create/meshEmit.ts
+// and pinned here against a verbatim reference copy first. They must stay
+// byte for byte: adding Attach to (Service parents) must not change a
+// Gateway route.
+{
+  const A = [
+    "apiVersion: gateway.networking.k8s.io/v1", "kind: HTTPRoute", "metadata:", "  name: my-route", "  namespace: default",
+    "  labels:", "    app: web", "spec:", "  parentRefs:", "    - name: edge", "      sectionName: https", "    - name: second",
+    "  hostnames:", "    - example.com", '    - "*.example.org"', "  rules:", "    - matches:", "        - path:",
+    "            type: PathPrefix", "            value: /", "      backendRefs:", "        - name: svc-a", "          port: 80",
+    "        - name: svc-b", "          port: 8080", "          weight: 10", "    - matches:", "        - path:",
+    "            type: Exact", '            value: "/a b"', "      backendRefs:", "        - name: svc-c", "          port: 9090",
+    "          weight: 0", "",
+  ].join("\n");
+  const B = [
+    "apiVersion: gateway.networking.k8s.io/v1", "kind: HTTPRoute", "metadata:", "  name: r2", "  namespace: shop", "spec:",
+    "  parentRefs:", "    - name: gw", "  rules:", "    - matches:", "        - path:", "            type: RegularExpression",
+    "            value: /", "      backendRefs:", "        - name: s", "          port: 80", "",
+  ].join("\n");
+  assert.equal(
+    serialiseHttpRoute(
+      "my-route", "default", [{ key: "app", value: "web" }],
+      { attach: "Gateway", refs: [{ name: "edge", sectionName: "https" }, { name: "second", sectionName: "" }] },
+      ["example.com", "", "*.example.org"],
+      [
+        { pathType: "PathPrefix", pathValue: "/", backendRefs: [{ name: "svc-a", port: "80", weight: "" }, { name: "svc-b", port: "8080", weight: "10" }] },
+        { pathType: "Exact", pathValue: "/a b", backendRefs: [{ name: "svc-c", port: "9090", weight: "0" }] },
+      ],
+    ),
+    A,
+  );
+  assert.equal(
+    serialiseHttpRoute(
+      "r2", "shop", [], { attach: "Gateway", refs: [{ name: "gw", sectionName: "" }] }, [],
+      [{ pathType: "RegularExpression", pathValue: "", backendRefs: [{ name: "s", port: "80", weight: "" }] }],
+    ),
+    B,
+  );
+}
+
+// ── Case 35 — HTTPRoute, Service parent emit (v2.6.0 F2a, A.3 P2, T3-3) ──
+// group "" and kind Service are written out (the Gateway API defaults an unset
+// group to its own), port only when set, never sectionName, and no hostnames
+// in Service mode even when the form still holds some.
+{
+  const rules = [{ pathType: "PathPrefix", pathValue: "/", backendRefs: [{ name: "reviews-v1", port: "9080", weight: "90" }] }];
+  const tail = [
+    "  rules:", "    - matches:", "        - path:", "            type: PathPrefix", "            value: /",
+    "      backendRefs:", "        - name: reviews-v1", "          port: 9080", "          weight: 90", "",
+  ];
+  const head = ["apiVersion: gateway.networking.k8s.io/v1", "kind: HTTPRoute", "metadata:", "  name: reviews", "  namespace: shop", "spec:", "  parentRefs:"];
+  assert.equal(
+    serialiseHttpRoute("reviews", "shop", [], { attach: "Service", refs: [{ name: "reviews", port: "9080" }] }, ["shop.example.com"], rules),
+    [...head, '    - group: ""', "      kind: Service", "      name: reviews", "      port: 9080", ...tail].join("\n"),
+  );
+  const noPort = serialiseHttpRoute("reviews", "shop", [], { attach: "Service", refs: [{ name: "reviews", port: "" }] }, [], rules);
+  assert.equal(noPort, [...head, '    - group: ""', "      kind: Service", "      name: reviews", ...tail].join("\n"));
+  assert.ok(!noPort.includes("sectionName") && !noPort.includes("hostnames"));
+}
+
+// ── Case 36 — HTTPRoute edit: the clone keeps what the form does not model (v2.6.0 F2a, A.8) ──
+// The form changes name, port and weight of core-Service backends and the name
+// and port of Service parents. A rule's matches, filters, timeouts and session
+// persistence, an unmodelled field on a backend or parent, a Gateway parent, a
+// backend of another kind and spec.hostnames all survive; a blank weight or
+// port deletes only its own key.
+{
+  const live = {
+    apiVersion: "gateway.networking.k8s.io/v1",
+    kind: "HTTPRoute",
+    metadata: { name: "reviews", namespace: "shop", resourceVersion: "7" },
+    spec: {
+      parentRefs: [
+        { group: "", kind: "Service", name: "reviews", port: 9080 },
+        { group: "gateway.networking.k8s.io", kind: "Gateway", name: "edge", sectionName: "https", namespace: "infra" },
+      ],
+      hostnames: ["shop.example.com"],
+      rules: [
+        {
+          matches: [{ path: { type: "PathPrefix", value: "/reviews" } }],
+          filters: [{ type: "RequestHeaderModifier", requestHeaderModifier: { add: [{ name: "x-a", value: "1" }] } }],
+          timeouts: { request: "5s" },
+          sessionPersistence: { sessionName: "s" },
+          backendRefs: [
+            { name: "reviews-v1", port: 9080, weight: 90, filters: [{ type: "RequestMirror" }] },
+            { name: "reviews-v2", port: 9080, weight: 10 },
+            { group: "example.io", kind: "Backend", name: "legacy", port: 80 },
+          ],
+        },
+        { filters: [{ type: "RequestRedirect" }] },
+      ],
+    },
+  };
+  const frozen = JSON.stringify(live);
+  const seed = () => seedHttpRoute(live);
+
+  // Nothing touched: no patch at all.
+  assert.equal(mergePatch(live, buildHttpRouteNext(live, seed())), undefined);
+
+  // Weight move 90/10 -> 50/50, one parent port change, and a new canary backend.
+  {
+    const s = seed();
+    s.parents[0].port = "9090";
+    s.rules[0].backends[0].weight = "50";
+    s.rules[0].backends[1].weight = "50";
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "reviews-v3", port: "9080", weight: "", label: "" });
+    const next = buildHttpRouteNext(live, s);
+    const after = applyMergePatch(live, mergePatch(live, next)) as any;
+    assert.equal(after.spec.parentRefs[0].port, 9090);
+    assert.deepEqual(after.spec.parentRefs[1], live.spec.parentRefs[1], "Gateway parent kept whole");
+    assert.deepEqual(after.spec.hostnames, live.spec.hostnames);
+    const rule = after.spec.rules[0];
+    assert.deepEqual(rule.matches, live.spec.rules[0].matches);
+    assert.deepEqual(rule.filters, live.spec.rules[0].filters);
+    assert.deepEqual(rule.timeouts, live.spec.rules[0].timeouts);
+    assert.deepEqual(rule.sessionPersistence, live.spec.rules[0].sessionPersistence);
+    assert.deepEqual(after.spec.rules[1], live.spec.rules[1], "a filters-only rule is untouched");
+    assert.deepEqual(rule.backendRefs[0], { name: "reviews-v1", port: 9080, weight: 50, filters: [{ type: "RequestMirror" }] }, "unmodelled backend field kept");
+    assert.deepEqual(rule.backendRefs[1], { name: "reviews-v2", port: 9080, weight: 50 });
+    assert.deepEqual(rule.backendRefs[2], live.spec.rules[0].backendRefs[2], "backend of another kind kept in place");
+    assert.deepEqual(rule.backendRefs[3], { name: "reviews-v3", port: 9080 }, "blank weight on a new backend is omitted");
+  }
+
+  // Blank weight deletes only the weight key; remove a backend; blank new row dropped.
+  {
+    const s = seed();
+    s.rules[0].backends[0].weight = "";
+    s.rules[0].backends.splice(1, 1);
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "  ", port: "80", weight: "", label: "" });
+    const after = applyMergePatch(live, mergePatch(live, buildHttpRouteNext(live, s))) as any;
+    assert.deepEqual(after.spec.rules[0].backendRefs, [
+      { name: "reviews-v1", port: 9080, filters: [{ type: "RequestMirror" }] },
+      live.spec.rules[0].backendRefs[2],
+    ]);
+  }
+
+  // Blank parent port deletes only `port`.
+  {
+    const s = seed();
+    s.parents[0].port = "";
+    const after = applyMergePatch(live, mergePatch(live, buildHttpRouteNext(live, s))) as any;
+    assert.deepEqual(after.spec.parentRefs[0], { group: "", kind: "Service", name: "reviews" });
+  }
+
+  assert.equal(JSON.stringify(live), frozen, "live is never mutated");
 }
 
 console.log("check-emit: all assertions passed");

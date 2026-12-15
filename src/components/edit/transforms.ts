@@ -325,3 +325,172 @@ export function buildBindingNext(live: Obj, subjects: SubjectEntry[]): Obj {
   else delete next.subjects;
   return next;
 }
+
+// ─── httproute (mesh scope, v2.6.0) ─────────────────────────────────────────
+
+// The edit form is scoped to the traffic split of a mesh route (A.2 T3-1):
+// editable are the `name` and `port` of Service parentRefs, and the `name`,
+// `port` and `weight` of core-Service backendRefs, plus adding and removing a
+// backendRef. Everything else (Gateway parents, matches, filters, timeouts,
+// hostnames, a backend of another kind) is shown and kept by cloning.
+//
+// A view is one element of the live arrays plus what the form edits of it.
+// `origIndex` is the element's index in the LIVE array; null marks a row the
+// user added.
+
+export type HttpParentView = {
+  origIndex: number;
+  editable: boolean;
+  name: string;
+  port: string;
+  /** Read-only rows only: "Gateway/edge (section https)". */
+  label: string;
+};
+
+export type HttpBackendView = {
+  origIndex: number | null;
+  editable: boolean;
+  name: string;
+  port: string;
+  weight: string;
+  /** Read-only rows only: "Backend/web (example.io)". */
+  label: string;
+};
+
+export type HttpRuleView = {
+  origIndex: number;
+  /** "Matches: PathPrefix /. Filters: none." Shown for every rule. */
+  summary: string;
+  /** False for a rule with only filters: nothing to edit. */
+  hasBackends: boolean;
+  backends: HttpBackendView[];
+};
+
+const isCoreGroup = (g: unknown) => g === undefined || g === null || g === "";
+
+function strOf(v: unknown): string {
+  return v === undefined || v === null ? "" : String(v);
+}
+
+/** A parentRef the form edits: a core Service. The API server defaults `group` and `kind`, so a live Service parent carries `group: ""`. */
+function isServiceParent(p: any): boolean {
+  return p?.kind === "Service" && p?.group === "";
+}
+
+/** A backendRef the form edits: a core Service (kind and group default to that). */
+function isServiceBackend(b: any): boolean {
+  return (b?.kind === undefined || b?.kind === null || b?.kind === "Service") && isCoreGroup(b?.group);
+}
+
+function refLabel(r: any): string {
+  const kind = strOf(r?.kind) || "Gateway";
+  const base = `${kind}/${strOf(r?.name)}`;
+  const extras: string[] = [];
+  if (strOf(r?.sectionName)) extras.push(`section ${r.sectionName}`);
+  if (strOf(r?.group) && r?.group !== "gateway.networking.k8s.io") extras.push(r.group);
+  return extras.length > 0 ? `${base} (${extras.join(", ")})` : base;
+}
+
+/** One line for the parts of a rule the form does not edit: "Matches: PathPrefix /reviews. Filters: RequestHeaderModifier. Timeouts set." */
+export function httpRuleSummary(rule: any): string {
+  const matches: string[] = Array.isArray(rule?.matches)
+    ? rule.matches.map((m: any) => {
+        const parts: string[] = [];
+        if (m?.path) parts.push(`${strOf(m.path.type) || "PathPrefix"} ${strOf(m.path.value) || "/"}`);
+        if (Array.isArray(m?.headers) && m.headers.length > 0) parts.push("headers");
+        if (Array.isArray(m?.queryParams) && m.queryParams.length > 0) parts.push("query params");
+        if (m?.method) parts.push(`method ${m.method}`);
+        return parts.length > 0 ? parts.join(" + ") : "any request";
+      })
+    : [];
+  const filters: string[] = Array.isArray(rule?.filters) ? rule.filters.map((f: any) => strOf(f?.type) || "filter") : [];
+  const out = [
+    `Matches: ${matches.length > 0 ? matches.join(", ") : "any request"}.`,
+    `Filters: ${filters.length > 0 ? filters.join(", ") : "none"}.`,
+  ];
+  if (rule?.timeouts && Object.keys(rule.timeouts).length > 0) out.push("Timeouts set.");
+  if (rule?.sessionPersistence) out.push("Session persistence set.");
+  return out.join(" ");
+}
+
+export function seedHttpRoute(live: Obj): { parents: HttpParentView[]; rules: HttpRuleView[] } {
+  const parentRefs: any[] = Array.isArray(live.spec?.parentRefs) ? live.spec.parentRefs : [];
+  const rules: any[] = Array.isArray(live.spec?.rules) ? live.spec.rules : [];
+  return {
+    parents: parentRefs.map((p, i) => ({
+      origIndex: i,
+      editable: isServiceParent(p),
+      name: strOf(p?.name),
+      port: strOf(p?.port),
+      label: refLabel(p),
+    })),
+    rules: rules.map((r, ri) => {
+      const backends: any[] = Array.isArray(r?.backendRefs) ? r.backendRefs : [];
+      return {
+        origIndex: ri,
+        summary: httpRuleSummary(r),
+        hasBackends: backends.length > 0,
+        backends: backends.map((b, bi) => ({
+          origIndex: bi,
+          editable: isServiceBackend(b),
+          name: strOf(b?.name),
+          port: strOf(b?.port),
+          weight: strOf(b?.weight),
+          label: refLabel(b),
+        })),
+      };
+    }),
+  };
+}
+
+// Sets (or, when blank, deletes) one numeric leaf. Only that key moves, never
+// a parent object that may hold fields this form does not model. A value that
+// is not a whole number is left alone: the form blocks Save on it anyway.
+function setWholeNumber(el: Obj, key: string, raw: string): void {
+  const t = raw.trim();
+  if (t === "") delete el[key];
+  else if (/^\d+$/.test(t)) el[key] = Number(t);
+}
+
+/**
+ * Clone `live`, mutate the modelled leaves of the elements the views point at,
+ * and replace `spec.parentRefs` and each touched rule's `backendRefs` whole
+ * (a merge patch has no element-wise array merge). A new backend with a blank
+ * name is dropped, like a blank row in the other edit forms.
+ */
+export function buildHttpRouteNext(live: Obj, s: { parents: HttpParentView[]; rules: HttpRuleView[] }): Obj {
+  const next = structuredClone(live);
+  const parentRefs: any[] | undefined = Array.isArray(next.spec?.parentRefs) ? next.spec.parentRefs : undefined;
+  if (parentRefs) {
+    for (const p of s.parents) {
+      if (!p.editable) continue;
+      const el = parentRefs[p.origIndex];
+      if (!el) continue;
+      el.name = p.name.trim();
+      setWholeNumber(el, "port", p.port);
+    }
+  }
+  const rules: any[] | undefined = Array.isArray(next.spec?.rules) ? next.spec.rules : undefined;
+  if (rules) {
+    for (const rv of s.rules) {
+      const rule = rules[rv.origIndex];
+      if (!rule || !Array.isArray(rule.backendRefs)) continue;
+      const orig: any[] = rule.backendRefs;
+      const rebuilt: any[] = [];
+      for (const b of rv.backends) {
+        if (!b.editable) {
+          if (b.origIndex !== null && orig[b.origIndex]) rebuilt.push(orig[b.origIndex]);
+          continue;
+        }
+        if (b.origIndex === null && b.name.trim() === "") continue;
+        const el: Obj = b.origIndex !== null && orig[b.origIndex] ? orig[b.origIndex] : {};
+        el.name = b.name.trim();
+        setWholeNumber(el, "port", b.port);
+        setWholeNumber(el, "weight", b.weight);
+        rebuilt.push(el);
+      }
+      rule.backendRefs = rebuilt;
+    }
+  }
+  return next;
+}

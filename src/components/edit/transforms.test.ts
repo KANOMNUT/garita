@@ -11,6 +11,8 @@ import {
   buildBindingNext,
   subjectFromLive,
   toEntries,
+  seedHttpRoute,
+  buildHttpRouteNext,
 } from "./transforms";
 
 describe("cm", () => {
@@ -220,5 +222,86 @@ describe("rbindings subjects", () => {
     const subjects = [{ kind: "User" as const, namespace: "stale", name: "bob" }];
     const next = buildBindingNext(live, subjects);
     expect(next.subjects[0].namespace).toBeUndefined();
+  });
+});
+
+describe("httproute (mesh scope)", () => {
+  const live: Record<string, any> = {
+    metadata: { name: "reviews" },
+    spec: {
+      parentRefs: [
+        { group: "", kind: "Service", name: "reviews", port: 9080 },
+        { group: "gateway.networking.k8s.io", kind: "Gateway", name: "edge", sectionName: "https" },
+      ],
+      hostnames: ["shop.example.com"],
+      rules: [
+        {
+          matches: [{ path: { type: "PathPrefix", value: "/reviews" } }],
+          filters: [{ type: "RequestHeaderModifier" }],
+          timeouts: { request: "5s" },
+          backendRefs: [
+            { name: "v1", port: 9080, weight: 90, filters: [{ type: "RequestMirror" }] },
+            { name: "v2", port: 9080, weight: 10 },
+            { group: "example.io", kind: "Backend", name: "legacy", port: 80 },
+          ],
+        },
+        { filters: [{ type: "RequestRedirect" }] },
+      ],
+    },
+  };
+
+  it("classifies Service parents and core-Service backends as editable, the rest as read-only", () => {
+    const s = seedHttpRoute(live);
+    expect(s.parents.map((p) => p.editable)).toEqual([true, false]);
+    expect(s.parents[1].label).toBe("Gateway/edge (section https)");
+    expect(s.rules[0].backends.map((b) => b.editable)).toEqual([true, true, false]);
+    expect(s.rules[0].backends[2].label).toBe("Backend/legacy (example.io)");
+    expect(s.rules[1].hasBackends).toBe(false);
+  });
+
+  it("summarises what the form does not edit", () => {
+    expect(seedHttpRoute(live).rules[0].summary).toBe("Matches: PathPrefix /reviews. Filters: RequestHeaderModifier. Timeouts set.");
+    expect(seedHttpRoute(live).rules[1].summary).toBe("Matches: any request. Filters: RequestRedirect.");
+  });
+
+  it("untouched form yields no patch", () => {
+    expect(mergePatch(live, buildHttpRouteNext(live, seedHttpRoute(live)))).toBeUndefined();
+  });
+
+  it("a weight change replaces the rules array and nothing else", () => {
+    const s = seedHttpRoute(live);
+    s.rules[0].backends[0].weight = "50";
+    s.rules[0].backends[1].weight = "50";
+    const patch = mergePatch(live, buildHttpRouteNext(live, s)) as any;
+    expect(Object.keys(patch)).toEqual(["spec"]);
+    expect(Object.keys(patch.spec)).toEqual(["rules"]);
+    expect(patch.spec.rules[0].matches).toEqual(live.spec.rules[0].matches);
+    expect(patch.spec.rules[0].backendRefs[0]).toEqual({ name: "v1", port: 9080, weight: 50, filters: [{ type: "RequestMirror" }] });
+    expect(patch.spec.rules[0].backendRefs[2]).toEqual(live.spec.rules[0].backendRefs[2]);
+  });
+
+  it("blank weight and blank port delete only their own key", () => {
+    const s = seedHttpRoute(live);
+    s.rules[0].backends[0].weight = "";
+    s.parents[0].port = "";
+    const next = buildHttpRouteNext(live, s);
+    expect(next.spec.rules[0].backendRefs[0]).toEqual({ name: "v1", port: 9080, filters: [{ type: "RequestMirror" }] });
+    expect(next.spec.parentRefs[0]).toEqual({ group: "", kind: "Service", name: "reviews" });
+  });
+
+  it("adds a backend, drops a blank new row, and removes a backend", () => {
+    const s = seedHttpRoute(live);
+    s.rules[0].backends.splice(1, 1);
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "v3", port: "9080", weight: "5", label: "" });
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "", port: "80", weight: "", label: "" });
+    expect(buildHttpRouteNext(live, s).spec.rules[0].backendRefs.map((b: any) => b.name)).toEqual(["v1", "legacy", "v3"]);
+  });
+
+  it("never mutates live", () => {
+    const frozen = JSON.stringify(live);
+    const s = seedHttpRoute(live);
+    s.rules[0].backends[0].weight = "1";
+    buildHttpRouteNext(live, s);
+    expect(JSON.stringify(live)).toBe(frozen);
   });
 });

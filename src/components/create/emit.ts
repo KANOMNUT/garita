@@ -103,8 +103,19 @@ export function entryErrors(entries: Entry[], kind: "data" | "label" | "annotati
   });
 }
 
-function pad(indent: number): string {
+export function pad(indent: number): string {
   return " ".repeat(indent);
+}
+
+// Merges a dash prefix ("  - ") with the first line of a kv()/emitMap()
+// result, keeping any subsequent lines (a multi-line block scalar, or a
+// non-empty map's body) at their already-correct absolute indentation.
+// Needed everywhere a dash-list item's first field is a STRING value that
+// isn't pre-validated (host, path, a dropdown name with allowCustom) — kv()
+// may emit a block scalar for those, which a bare template-literal dash line
+// can't represent.
+export function mergeDash(prefix: string, kvLines: string[]): string[] {
+  return [`${prefix}${kvLines[0].trimStart()}`, ...kvLines.slice(1)];
 }
 
 // R8: explicit "|2-" indentation indicator, not a bare "|-". A bare literal

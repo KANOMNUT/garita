@@ -5,7 +5,17 @@ import type { EditForm, EditFormProps } from "../registry";
 import { type Entry, entryErrors } from "../../create/emit";
 import { TextField, NumberField, SelectField, KeyValueField, StringListField, PortListField, Section } from "../../create/fields";
 import { useServices, useSecrets, useIngressClasses } from "../../../hooks/useResources";
-import { seedServicePorts, buildServiceNext, type ServicePortRow } from "../transforms";
+import {
+  seedServicePorts,
+  buildServiceNext,
+  seedHttpRoute,
+  buildHttpRouteNext,
+  type ServicePortRow,
+  type HttpParentView,
+  type HttpBackendView,
+  type HttpRuleView,
+} from "../transforms";
+import { allWeightsZero, validatePort, validateWeight } from "../../create/meshEmit";
 
 // OWNED BY THIS AGENT (Phase B — networking): svc, ing. See
 // docs/plan-guided-edit.md §5 Tier 1 and the header comment in ../registry.ts
@@ -341,7 +351,176 @@ export function IngressEditForm({ context, namespace, name: _name, live, onChang
   );
 }
 
+// ── httproute (mesh scope) ───────────────────────────────────────────────
+// Scoped to the traffic split of a mesh route (A.2 T3-1; this reopens the
+// "HTTPRoute has no edit form" skip for that scope only). Editable: the name
+// and port of Service parentRefs; the name, port and weight of core-Service
+// backendRefs; adding and removing a backendRef. Everything else is shown as
+// text and kept by cloning (transforms.ts: buildHttpRouteNext).
+
+const YAML_TAB = "Edit in the YAML tab.";
+const NO_LAST_BACKEND = "Each rule needs at least one backend. Use YAML to remove the rule.";
+
+// A new row with a blank name is dropped by buildHttpRouteNext, so it is not a problem.
+const isDroppedRow = (b: HttpBackendView) => b.editable && b.origIndex === null && b.name.trim() === "";
+
+function backendProblems(b: HttpBackendView): { name: string; port: string; weight: string } {
+  if (!b.editable || isDroppedRow(b)) return { name: "", port: "", weight: "" };
+  return {
+    name: b.name.trim() === "" ? "Pick a Service." : "",
+    port: b.port.trim() === "" ? "Enter a port." : validatePort(b.port),
+    weight: validateWeight(b.weight),
+  };
+}
+
+function ruleProblem(r: HttpRuleView): string {
+  const kept = r.backends.filter((b) => !isDroppedRow(b));
+  if (r.hasBackends && kept.length === 0) return NO_LAST_BACKEND;
+  if (kept.every((b) => b.editable) && allWeightsZero(kept.map((b) => b.weight))) return "At least one backend needs a weight above 0.";
+  return "";
+}
+
+export function HttpRouteEditForm({ context, namespace, name: _name, live, onChange }: EditFormProps) {
+  const [parents, setParents] = useState<HttpParentView[]>(() => seedHttpRoute(live).parents);
+  const [rules, setRules] = useState<HttpRuleView[]>(() => seedHttpRoute(live).rules);
+
+  const { data: services = [] } = useServices(context, namespace);
+  const serviceNames = services.map((s) => s.name);
+
+  const parentsOk = parents.every((p) => !p.editable || (p.name.trim() !== "" && !validatePort(p.port)));
+  const rulesOk = rules.every(
+    (r) => ruleProblem(r) === "" && r.backends.every((b) => Object.values(backendProblems(b)).every((m) => m === "")),
+  );
+  const valid = parentsOk && rulesOk;
+
+  useEffect(() => {
+    onChange(buildHttpRouteNext(live, { parents, rules }), valid);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parents, rules]);
+
+  const updateParent = (i: number, patch: Partial<HttpParentView>) =>
+    setParents(parents.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
+  const updateBackend = (ri: number, bi: number, patch: Partial<HttpBackendView>) =>
+    setRules(rules.map((r, idx) => (idx !== ri ? r : { ...r, backends: r.backends.map((b, bidx) => (bidx === bi ? { ...b, ...patch } : b)) })));
+  const removeBackend = (ri: number, bi: number) =>
+    setRules(rules.map((r, idx) => (idx !== ri ? r : { ...r, backends: r.backends.filter((_, bidx) => bidx !== bi) })));
+  const addBackend = (ri: number) =>
+    setRules(
+      rules.map((r, idx) =>
+        idx !== ri
+          ? r
+          : { ...r, backends: [...r.backends, { origIndex: null, editable: true, name: "", port: "", weight: "", label: "" }] },
+      ),
+    );
+
+  const hostnames: string[] = Array.isArray(live.spec?.hostnames) ? live.spec.hostnames : [];
+
+  return (
+    <div className="flex flex-col gap-3">
+      <Section label="Parent Refs">
+        {parents.map((p, i) =>
+          p.editable ? (
+            <div key={i} className="flex items-end gap-1.5 mb-1.5">
+              <div className="flex-1">
+                <SelectField
+                  label="Service"
+                  value={p.name}
+                  onChange={(v) => updateParent(i, { name: v })}
+                  options={serviceNames}
+                  allowCustom
+                  error={p.name.trim() === "" ? "Pick a Service to attach to." : ""}
+                />
+              </div>
+              <div className="w-24">
+                <NumberField
+                  label="Port"
+                  value={p.port}
+                  onChange={(v) => updateParent(i, { port: v })}
+                  placeholder="(optional)"
+                  error={validatePort(p.port)}
+                />
+              </div>
+            </div>
+          ) : (
+            <p key={i} className="mono text-[11.5px] text-mute mb-1.5">
+              {p.label} <span className="text-[10.5px]">(read-only, kept)</span>
+            </p>
+          ),
+        )}
+      </Section>
+      <Section label="Rules">
+        <p className="text-[10.5px] text-mute mb-1.5">
+          Saving rewrites the whole rules list. Fields this form doesn't show are kept as they are.
+        </p>
+        {rules.map((r, ri) => {
+          const problem = ruleProblem(r);
+          return (
+            <div key={r.origIndex} className="rounded-lg bg-card/50 ring-1 ring-edge p-2 mb-2 flex flex-col gap-2">
+              <p className="text-[11.5px] text-mute">
+                {r.summary} {YAML_TAB}
+              </p>
+              {r.hasBackends && (
+                <Section label="Backend Refs" action={<AddButton onClick={() => addBackend(ri)} label="add backend" />}>
+                  {r.backends.map((b, bi) => {
+                    if (!b.editable) {
+                      return (
+                        <p key={bi} className="mono text-[11.5px] text-mute mb-1.5">
+                          {b.label} <span className="text-[10.5px]">(read-only, kept)</span>
+                        </p>
+                      );
+                    }
+                    const err = backendProblems(b);
+                    return (
+                      <div key={bi} className="flex items-end gap-1.5 mb-1.5">
+                        <div className="flex-1">
+                          <SelectField
+                            label="Service"
+                            value={b.name}
+                            onChange={(v) => updateBackend(ri, bi, { name: v })}
+                            options={serviceNames}
+                            allowCustom
+                            error={err.name}
+                          />
+                        </div>
+                        <div className="w-20">
+                          <NumberField label="Port" value={b.port} onChange={(v) => updateBackend(ri, bi, { port: v })} placeholder="80" error={err.port} />
+                        </div>
+                        <div className="w-24">
+                          <NumberField
+                            label="Weight"
+                            value={b.weight}
+                            onChange={(v) => updateBackend(ri, bi, { weight: v })}
+                            placeholder="(optional)"
+                            error={err.weight}
+                          />
+                        </div>
+                        <RemoveButton onClick={() => removeBackend(ri, bi)} />
+                      </div>
+                    );
+                  })}
+                  {problem && <p className="text-[10.5px] text-bad">{problem}</p>}
+                  {r.backends.filter((b) => !isDroppedRow(b)).length >= 2 && (
+                    <p className="text-[10.5px] text-mute mt-1">
+                      A progressive-delivery controller, for example Flagger or Argo Rollouts, may change these weights again.
+                    </p>
+                  )}
+                </Section>
+              )}
+            </div>
+          );
+        })}
+      </Section>
+      {hostnames.length > 0 && (
+        <p className="text-[11.5px] text-mute">
+          Hostnames: <span className="mono">{hostnames.join(", ")}</span>. {YAML_TAB}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export const NETWORKING_EDIT_FORMS: Partial<Record<ResourceType, EditForm>> = {
   svc: ServiceEditForm,
   ing: IngressEditForm,
+  httproute: HttpRouteEditForm,
 };

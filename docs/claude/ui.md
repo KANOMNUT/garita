@@ -436,6 +436,15 @@ A **Service mesh** Sidebar section after Networking, a detection query, five pag
 
 **Tests.** `mesh.test.ts` (CRD building, labels, curated sections and the omitted unserved kinds, Other meshes, status words, enrollment, mesh route filters), plus the `annotations` field in `namespaces.test.ts`'s fixture. The pages themselves are not unit tested; the visual points (the status word against a long label at 280 px, the Overview table at the minimum width, chip contrast in both themes, focus after Back inside a long list) are unverified by sight.
 
+## Service mesh forms (v2.6.0)
+
+Guided create and edit for mesh traffic. The HTTPRoute part is described here; the contracts are in `writes.md` (HTTPRoute create has Attach to; HTTPRoute edit form).
+
+- **Attach to** (HTTPRoute create): a `role="group"` named "Attach to" of two `aria-pressed` buttons, **Gateway (ingress)** and **Service (mesh)**, drawn like the HTTPRoutes "Route type" filter (`bg-card/70 ring-1 ring-edge`, the pressed one `bg-surface-tint/8 ring-edge-strong`). The default is Gateway. After a switch a polite status line reads "Parents for {the side just left} are kept if you switch back." The Service side shows a Service select (from the namespace's Services, with the "custom…" option), an optional Port, and the line "Attach to one port of the Service. Leave empty for all ports."; the Hostnames field is not rendered there. Section labels stay **Parent Refs** and **Backend Refs** on create and edit.
+- **Inline errors.** The messages are on the field: "Pick a Service to attach to." (a Service parent with no name, once the user has touched a parent), "Port must be a number from 1 to 65535.", "Weight must be a whole number of 0 or more.", "Add at least one backend with a Service and a port." (under the Rules header, once a rule or backend was touched), "At least one backend needs a weight above 0." (under the rule's backends). There is no host-level "first problem" line: the `onChange(yaml | next, valid)` contracts carry no message, and Create / Save changes keep their native `disabled`.
+- **Edit HTTPRoute.** The detail panel's header pencil (`aria-label="Edit HTTPRoute"`) opens `ResourceEditor` with `HttpRouteEditForm`. It is disabled on a route with no Service parent, with the visible reason "This form edits mesh routes (Service parent). Use YAML for Gateway routes." (`editorReason` in `ResourceDetailPanel.tsx`: read-only first, then the RBAC reason, then this one). Name and Namespace are not shown on edit; the editor header carries `{namespace}/{name}`.
+- **Copy rule.** No mesh form string uses the word "Apply"; "Merge" is the word wherever a merge diff shows.
+
 ## Error boundary (v2.4.0)
 
 `src/components/ErrorBoundary.tsx` is a class component (`getDerivedStateFromError` plus `componentDidCatch`) and the only one in the app. `main.tsx` wraps `<App />` in it, inside `React.StrictMode` and after `initAppearance()`; `main.tsx` mounts no providers (the `QueryClientProvider` is inside `App.tsx`), and the fallback needs none, because the theme and accent tokens are CSS variables on the document element.

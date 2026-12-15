@@ -56,8 +56,8 @@ Section names are grep targets (`CLAUDE.md`, Detailed docs).
 | `src/utils/sessionId.ts` | `newSessionId()` (`randomUUID` or 32-char fallback), `stripShellPrefix` |
 | `src/components/Sparkline.tsx` | Inline SVG sparkline |
 | `src/components/ResourceCreator.tsx` | Kind-aware create modal (form or templated YAML), Dry run |
-| `src/components/create/` | Create forms: `emit.ts` (no React), `fields.tsx`, `registry.ts` (`CREATE_FORM`), `forms/*.tsx`. 23 kinds |
-| `src/components/edit/` | Edit forms: `ResourceEditor.tsx`, `patch.ts` (RFC 7386, no React), `quantity.ts`, `transforms.ts`, `registry.ts` (`EDIT_FORM`), `forms/*.tsx`. 19 registrations |
+| `src/components/create/` | Create forms: `emit.ts` (no React), `meshEmit.ts` + `meshEmit.test.ts` (no React: `serialiseHttpRoute` with Gateway and Service parents, `validatePort`, `validateWeight`, `allWeightsZero`), `fields.tsx`, `registry.ts` (`CREATE_FORM`), `forms/*.tsx`. 23 kinds |
+| `src/components/edit/` | Edit forms: `ResourceEditor.tsx`, `patch.ts` (RFC 7386, no React), `quantity.ts`, `transforms.ts`, `registry.ts` (`EDIT_FORM`), `forms/*.tsx`. 20 registrations (`transforms.ts` also holds the HTTPRoute mesh-scope transform, `seedHttpRoute` / `buildHttpRouteNext`) |
 | `src/components/ContextSwitcher.tsx` | Context switcher, identity editor, guardrails |
 | `src/components/NodeStrip.tsx` / `ClusterOverview.tsx` | Node usage bars; cluster summary |
 | `src/utils/nodeStrip.ts` | `stripColumns`, `CARD_MIN_PX`: the node strip's six columns with a minimum card width (`pods-logs.md` → NodeStrip layout) |
