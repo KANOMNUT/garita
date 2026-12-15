@@ -218,12 +218,20 @@ fn cut_parse_snippet(input: &str) -> &str {
     }
 }
 
+/// kube prints an API error twice, `ApiError: {0} ({0:?})`. The `{:?}` copy escapes the quotes of
+/// the server's message, so `\"password\":\"x\"` would pass the key rules below. It repeats what the
+/// first copy says, so the message is cut where it starts.
+fn cut_status_debug(input: &str) -> &str {
+    input.split_once(" (Status { ").map_or(input, |(head, _)| head)
+}
+
 /// Replace credentials in a log message with `<redacted>`: the token after `Bearer `, JWT-shaped
 /// tokens, and the value after the sensitive keys in the forms `key: v`, `key=v`, `"key":"v"`
-/// and `--key=v`. A serde-saphyr parse error is cut to its first line first (`cut_parse_snippet`).
+/// and `--key=v`. A serde-saphyr parse error is cut to its first line first (`cut_parse_snippet`),
+/// and a kube API error loses its debug copy (`cut_status_debug`).
 /// Pure and char-based, so multi-byte text can never be split.
 pub fn scrub(input: &str) -> String {
-    let input = cut_parse_snippet(input);
+    let input = cut_status_debug(cut_parse_snippet(input));
     let chars: Vec<char> = input.chars().collect();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
@@ -528,6 +536,18 @@ mod tests {
     use super::*;
 
     // ---- scrub ----
+
+    /// Built from kube's own error type, so a change of its `Display` format fails here.
+    #[test]
+    fn scrub_drops_the_debug_copy_of_an_api_error() {
+        let status = kube::core::Status::failure(
+            r#"admission webhook "w" denied: {"password":"hunter2"}"#, "Forbidden");
+        let raw = format!("Failed to patch Role: {}", kube::Error::Api(Box::new(status)));
+        assert!(raw.contains(r#"\"hunter2\""#), "kube no longer prints the debug copy: {raw}");
+        let s = scrub(&raw);
+        assert!(!s.contains("hunter2"), "{s}");
+        assert!(s.starts_with("Failed to patch Role: ApiError: ") && s.contains("<redacted>"), "{s}");
+    }
 
     #[test]
     fn scrub_bearer_token() {

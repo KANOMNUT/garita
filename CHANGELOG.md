@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **An ArgoCD Application can no longer be replaced from the CRDs page.** Saving its YAML there replaced the whole object, which could clear a running sync and overwrite its status. Garita now refuses that save; Applications are edited from the ArgoCD view. Reading the YAML still works.
 
+### Security
+
+- **Refused writes no longer leave a quoted credential in the log.** When the cluster refused a write and its message quoted JSON with a password or token, the app log and the Journal redacted the first copy of the message but kept a second one. Only the first, redacted copy is kept now.
+
 ## [2.5.0] - 2026-12-13
 
 ### Added

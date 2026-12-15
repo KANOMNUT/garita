@@ -209,11 +209,11 @@ fn is_path_segment_name(name: &str) -> bool {
 /// without the empty-group refusal a webview-supplied `group: ""` with `plural: "secrets"` would
 /// read, replace or delete a core Secret with no reveal, no masking and no Secret rules.
 ///
-/// kube-core pastes group, version, namespace, plural and name into the request path unencoded, so
-/// the format checks are defense in depth: a value that came from the cluster (a CRD's group,
-/// version and plural, an object's namespace and name) always passes, and a malformed or hostile
-/// webview call cannot steer the path (for example `group: "x/../../api"` to a core Secret). `kind`
-/// never enters the URL and gets no format check.
+/// kube-core pastes group, version and plural into the request path unencoded (5.3 encodes namespace
+/// and name), so for those three the format checks are the only barrier: a value that came from the
+/// cluster (a CRD's group, version and plural, an object's namespace and name) always passes, and a
+/// malformed or hostile webview call cannot steer the path (for example `group: "x/../../api"` to a
+/// core Secret). `kind` never enters the URL and gets no format check.
 ///
 /// Order: empty group; empty version, kind, plural or name; invalid group, version, plural, name;
 /// scope; `require_namespace`; invalid namespace (namespaced only; a cluster-scoped request
