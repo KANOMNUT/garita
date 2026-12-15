@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Failed custom-resource patch details stay out of persistent logs.** CRD validation can quote arbitrary submitted values, so app.log and the Journal record the failure without the API error details. The app still shows the full error.
 - **A refused write no longer leaves a second, unredacted copy of a quoted credential in the log.** When the cluster refused a write and its message quoted JSON with a password or token, the app log and the Journal redacted the first copy of the message but kept a second one. Only the first, redacted copy is kept now. Settings now says that Garita removes the credentials it recognises, and to check a log before you share it.
 
 ## [2.5.0] - 2026-12-13

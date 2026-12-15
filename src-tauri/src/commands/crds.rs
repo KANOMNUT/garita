@@ -446,11 +446,15 @@ pub async fn patch_custom_resource(
     dry_run: Option<bool>,
 ) -> Result<String, String> {
     let dry = dry_run.unwrap_or(false);
+    let mut api_patch_attempted = false;
     let result: Result<String, String> = async {
         let (ar, ns) = cr_request(&group, &version, &kind, &plural, &scope, &namespace, &name)?;
         let client = client_for_context(&context).await
             .map_err(|e| format!("Failed to connect: {}", e))?;
         let pp = PatchParams { dry_run: dry, ..Default::default() };
+        // CRD validation errors may quote arbitrary submitted values. Keep the full message for
+        // the UI, but omit it from persistent logs after an API patch attempt.
+        api_patch_attempted = true;
         cr_api(client, &ar, ns).patch(&name, &pp, &Patch::Merge(&patch)).await
             .map_err(|e| format!("Failed to patch {}: {}", kind, e))?;
         if dry {
@@ -461,10 +465,22 @@ pub async fn patch_custom_resource(
     }
     .await;
     if !dry {
+        let log_result = custom_resource_patch_log_result(&result, api_patch_attempted);
         crate::app_log::log_write(&context, "patch", &cr_journal_kind(&plural, &group), &namespace, &name,
-            Some(&patch), &result);
+            Some(&patch), &log_result);
     }
     result
+}
+
+fn custom_resource_patch_log_result(
+    result: &Result<String, String>,
+    api_patch_attempted: bool,
+) -> Result<String, String> {
+    if api_patch_attempted && result.is_err() {
+        Err("Custom-resource patch failed; API error details omitted from logs".to_string())
+    } else {
+        result.clone()
+    }
 }
 
 /// The shared fetch of the two YAML reads (one function, a `neat` flag, like `fetch_resource_yaml`).
@@ -634,6 +650,21 @@ mod tests {
     use super::*;
     use serde_json::{json, Value};
 
+    #[test]
+    fn custom_resource_patch_api_errors_are_omitted_from_persistent_logs() {
+        let response = Err("Failed to patch Widget: Invalid value: \"private-key-material\"".to_string());
+        let logged = custom_resource_patch_log_result(&response, true).unwrap_err();
+        assert_eq!(logged, "Custom-resource patch failed; API error details omitted from logs");
+        assert!(!logged.contains("private-key-material"));
+    }
+
+    #[test]
+    fn custom_resource_patch_preserves_non_api_errors_and_successes_in_logs() {
+        let connect = Err("Failed to connect: unavailable".to_string());
+        assert_eq!(custom_resource_patch_log_result(&connect, false), connect);
+        let success = Ok("Widget/example patched".to_string());
+        assert_eq!(custom_resource_patch_log_result(&success, true), success);
+    }
 
     #[test]
     fn namespaced_scope_with_specific_namespace_scopes_the_list() {
