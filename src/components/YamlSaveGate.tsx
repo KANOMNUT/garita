@@ -104,7 +104,6 @@ export function YamlSaveGate({
 
   let confirmLabel = "Save changes";
   if (unavailable) confirmLabel = "Save without preview";
-  else if (dropped.length > 0) confirmLabel = `Save and drop ${dropped.length} field${dropped.length === 1 ? "" : "s"}`;
 
   const canSave = unavailable || (!!diff && !noDifferences);
   let disabledReason: string | undefined;
