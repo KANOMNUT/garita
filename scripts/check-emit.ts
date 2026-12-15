@@ -22,8 +22,10 @@ import {
   validateLabelKey,
   emitResources,
 } from "../src/components/create/emit.ts";
-import { serialiseHttpRoute } from "../src/components/create/meshEmit.ts";
-import { seedHttpRoute, buildHttpRouteNext } from "../src/components/edit/transforms.ts";
+import { serialiseHttpRoute, serialisePeerAuthentication } from "../src/components/create/meshEmit.ts";
+import {
+  seedHttpRoute, buildHttpRouteNext, seedPeerAuthentication, buildPeerAuthenticationNext,
+} from "../src/components/edit/transforms.ts";
 import { mergePatch, applyMergePatch } from "../src/components/edit/patch.ts";
 import { quantityToBytes, splitQuantity, unitMultiplier, validateQuantity } from "../src/components/edit/quantity.ts";
 import { previewRows } from "../src/utils/mergePreview.ts";
@@ -1221,6 +1223,38 @@ import type { DrainPodPreview, DrainPreview } from "../src/types/k8s.ts";
     assert.deepEqual(after.spec.parentRefs[0], { group: "", kind: "Service", name: "reviews" });
   }
 
+  assert.equal(JSON.stringify(live), frozen, "live is never mutated");
+}
+
+// ── Case 37 — PeerAuthentication (v2.6.0 F2b, K1.3) ──
+// Create: a whole-namespace policy has no selector; a workload policy nests the labels under selector.matchLabels.
+// Edit: switching to the whole namespace removes spec.selector through null; portLevelMtls and any other field survive.
+{
+  const ns = serialisePeerAuthentication("security.istio.io/v1", "default", "shop", [], "namespace", [{ key: "app", value: "x" }], "STRICT");
+  assert.equal(ns, "apiVersion: security.istio.io/v1\nkind: PeerAuthentication\nmetadata:\n  name: default\n  namespace: shop\nspec:\n  mtls:\n    mode: STRICT\n");
+  const wl = serialisePeerAuthentication("security.istio.io/v1", "r", "shop", [], "workloads", [{ key: "app", value: "reviews" }], "PERMISSIVE");
+  assert.ok(wl.includes("  selector:\n    matchLabels:\n      app: reviews\n  mtls:\n    mode: PERMISSIVE\n"));
+
+  const live = {
+    apiVersion: "security.istio.io/v1",
+    kind: "PeerAuthentication",
+    metadata: { name: "r", namespace: "shop", resourceVersion: "3" },
+    spec: {
+      selector: { matchLabels: { app: "reviews" } },
+      mtls: { mode: "STRICT" },
+      portLevelMtls: { "9080": { mode: "DISABLE" } },
+    },
+  };
+  const frozen = JSON.stringify(live);
+  assert.equal(mergePatch(live, buildPeerAuthenticationNext(live, seedPeerAuthentication(live))), undefined);
+  const s = seedPeerAuthentication(live);
+  s.scope = "namespace";
+  const next = buildPeerAuthenticationNext(live, s);
+  assert.deepEqual(mergePatch(live, next), { spec: { selector: null } });
+  const after = applyMergePatch(live, mergePatch(live, next)) as any;
+  assert.equal("selector" in after.spec, false);
+  assert.deepEqual(after.spec.portLevelMtls, live.spec.portLevelMtls);
+  assert.deepEqual(after.spec.mtls, { mode: "STRICT" });
   assert.equal(JSON.stringify(live), frozen, "live is never mutated");
 }
 

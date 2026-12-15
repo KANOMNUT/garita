@@ -5,7 +5,7 @@
 // not in forms/networking.tsx where it started. Imports only from ./emit.ts
 // (itself import-free).
 
-import { kv, kvRaw, emitList, metadata, doc, pad, mergeDash, type Entry } from "./emit.ts";
+import { kv, kvRaw, emitList, emitMap, metadata, doc, pad, mergeDash, type Entry } from "./emit.ts";
 
 // ── HTTPRoute ────────────────────────────────────────────────────────────
 
@@ -105,4 +105,59 @@ export function validateWeight(v: string): string {
  */
 export function allWeightsZero(weights: string[]): boolean {
   return weights.length > 0 && weights.every((w) => /^\d+$/.test(w.trim()) && Number(w.trim()) === 0);
+}
+
+// ── PeerAuthentication (security.istio.io) ───────────────────────────────
+
+export type PeerAuthScope = "namespace" | "workloads";
+export const MTLS_MODES = ["UNSET", "DISABLE", "PERMISSIVE", "STRICT"] as const;
+
+/** One line under the mode select. */
+export const MTLS_HINTS: Record<string, string> = {
+  UNSET: "Inherits the mode from the namespace or mesh policy.",
+  DISABLE: "No mesh mTLS to these workloads.",
+  PERMISSIVE: "Accepts both mTLS and plain text.",
+  STRICT: "Accepts mTLS only.",
+};
+
+export const STRICT_WARNING = "STRICT rejects plain-text traffic to these workloads. Clients outside the mesh will fail to connect.";
+
+/**
+ * `apiVersion` is whatever discovery reports for the kind. A whole-namespace policy has no `selector`. The mode is always
+ * written, so the YAML the user reads says what the policy does.
+ */
+export function serialisePeerAuthentication(
+  apiVersion: string,
+  name: string,
+  ns: string,
+  labels: Entry[],
+  scope: PeerAuthScope,
+  matchLabels: Entry[],
+  mode: string,
+): string {
+  const head = [`apiVersion: ${apiVersion}`, "kind: PeerAuthentication", ...metadata(name, ns, labels), "spec:"];
+  const spec: string[] = [];
+  if (scope === "workloads") {
+    spec.push(`${pad(2)}selector:`);
+    spec.push(...emitMap("matchLabels", matchLabels, 4));
+  }
+  spec.push(`${pad(2)}mtls:`, ...kvRaw("mode", mode, 4));
+  return doc([head, spec]);
+}
+
+/**
+ * The live "what does this policy select" line. "" until there is a namespace. Garita cannot read the mesh config, so
+ * a policy in istio-system says "may".
+ */
+export function peerAuthEffect(ns: string, scope: PeerAuthScope, matchLabels: Entry[]): string {
+  if (!ns) return "";
+  if (scope === "namespace") {
+    return ns === "istio-system"
+      ? "In istio-system with no labels this may apply to the whole mesh, if istio-system is your mesh root namespace."
+      : `Applies to every workload in namespace ${ns}.`;
+  }
+  const pairs = matchLabels.filter((e) => e.key.trim() !== "").map((e) => `${e.key.trim()}=${e.value}`);
+  return pairs.length > 0
+    ? `Applies to workloads in ${ns} with labels ${pairs.join(", ")}.`
+    : `Applies to workloads in ${ns} that match the labels you add.`;
 }

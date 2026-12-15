@@ -383,6 +383,8 @@ function AppInner() {
       setSelectedCr(null);
       // A delete confirm names a context-bound object: a switch while it is open must not aim it at the new cluster.
       setCrToDelete(null);
+      // A creator opened over the old cluster's list must not create into the new one.
+      setCreatorOpen(false);
       setCrdTarget(null);
       setSearch("");
     }
@@ -1056,7 +1058,8 @@ function AppInner() {
                     onBack={crdOrigin ? () => backToMesh(crdOrigin) : () => setActiveResource("crd")}
                     selectedKey={selectedCr ? `${selectedCr.item.namespace}/${selectedCr.item.name}` : null}
                     onSelect={(item) => setSelectedCr({ crd: crdTarget, item })}
-                    onRequestDelete={(item) => setCrToDelete({ crd: crdTarget, item })} />
+                    onRequestDelete={(item) => setCrToDelete({ crd: crdTarget, item })}
+                    onCreate={openCreator} />
                 ) : (
                   // Reachable after a context switch clears crdTarget while
                   // activeResource stays "crd-instances" (that effect doesn't
@@ -1187,6 +1190,7 @@ function AppInner() {
         context={currentContext}
         resourceType={activeResource}
         namespace={namespace}
+        crd={activeResource === "crd-instances" ? crdTarget ?? undefined : undefined}
       />
       <MergeFromFileModal
         open={mergeFromFileOpen}

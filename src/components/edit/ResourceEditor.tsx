@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { X, Loader2, AlertTriangle } from "lucide-react";
-import { useResourceJson, usePatchResource } from "../../hooks/useResources";
-import type { ResourceType } from "../../types/k8s";
+import { useResourceJson, usePatchResource, useCustomResourceJson, usePatchCustomResource } from "../../hooks/useResources";
+import type { CRD, ResourceType } from "../../types/k8s";
+import { crdKubectlNoun } from "../../utils/crds";
 import { RESOURCE_QUERY_KEY } from "../../utils/resourceQueryKey";
-import { EDIT_FORM } from "./registry";
+import { EDIT_FORM, MESH_EDIT_FORM } from "./registry";
 import { mergePatch } from "./patch";
 import { resolveManagedBy } from "../ResourceDetailPanel";
 import { ClusterBadge } from "../ConfirmModal";
@@ -28,12 +29,17 @@ interface ResourceEditorProps {
   kindLabel: string;
   /** F10: adds a "See field managers" link to the managed-by banner (closes the editor, opens the Summary section). */
   onSeeFieldManagers?: () => void;
+  /**
+   * A custom resource: the form comes from MESH_EDIT_FORM[crd.name], the object is read with get_custom_resource_json
+   * and written with patch_custom_resource. `resourceType` is still required ("crd-instances" from the custom resource panel).
+   */
+  crd?: CRD;
 }
 
 type Mode = "form" | "patch";
 
-export function ResourceEditor({ open, onClose, context, namespace, resourceType, name, kindLabel, onSeeFieldManagers }: ResourceEditorProps) {
-  const Form = EDIT_FORM[resourceType];
+export function ResourceEditor({ open, onClose, context, namespace, resourceType, name, kindLabel, onSeeFieldManagers, crd }: ResourceEditorProps) {
+  const Form = crd ? MESH_EDIT_FORM[crd.name] : EDIT_FORM[resourceType];
 
   const [mode, setMode] = useState<Mode>("form");
   // `base` is the diff base — frozen to the FIRST successful fetch per
@@ -54,10 +60,13 @@ export function ResourceEditor({ open, onClose, context, namespace, resourceType
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<{ msg: string; ok: boolean } | null>(null);
 
-  const { data: live, isLoading: liveLoading, isFetching: liveFetching, error: liveError } = useResourceJson(
-    context, namespace, resourceType, name, open,
-  );
+  // Both reads are called every render with exclusive `enabled` flags: get_resource_json refuses "crd-instances", so the
+  // built-in read must never run for a custom resource.
+  const builtinRead = useResourceJson(context, namespace, resourceType, name, open && !crd);
+  const customRead = useCustomResourceJson(context, crd ?? null, namespace, name, open && !!crd);
+  const { data: live, isLoading: liveLoading, isFetching: liveFetching, error: liveError } = crd ? customRead : builtinRead;
   const patchResource = usePatchResource();
+  const patchCustomResource = usePatchCustomResource();
   const qc = useQueryClient();
   const identity = useClusterIdentity(context);
   const gate = useWriteGate(context, open);
@@ -85,7 +94,7 @@ export function ResourceEditor({ open, onClose, context, namespace, resourceType
       setStatus(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, resourceType, namespace, name]);
+  }, [open, resourceType, namespace, name, crd?.name]);
 
   // Seed `base`/`next` from the freshly-fetched live object — but ONLY the
   // first time per "open" session (the reset effect above sets both back to
@@ -147,7 +156,9 @@ export function ResourceEditor({ open, onClose, context, namespace, resourceType
     setStatus(null);
     setLoading(true);
     try {
-      const result = await patchResource.mutateAsync({ context, namespace, resourceType, name, patch, dryRun });
+      const result = crd
+        ? await patchCustomResource.mutateAsync({ context, crd, namespace, name, patch, dryRun })
+        : await patchResource.mutateAsync({ context, namespace, resourceType, name, patch, dryRun });
       // Mirrors ResourceCreator's defensive dry-run check: an additive
       // backend flag that hasn't landed yet would be silently dropped by
       // Tauri's arg deserializer, so a "Dry run" click could patch for real
@@ -170,6 +181,10 @@ export function ResourceEditor({ open, onClose, context, namespace, resourceType
         if (key) qc.invalidateQueries({ queryKey: [key, context] });
         qc.invalidateQueries({ queryKey: ["resource-yaml"] });
         qc.invalidateQueries({ queryKey: ["resource-json"] });
+        if (crd) {
+          qc.invalidateQueries({ queryKey: ["crd-resources", context] });
+          qc.invalidateQueries({ queryKey: ["custom-resource", context] });
+        }
         return;
       }
       setStatus({ msg: result, ok: true });
@@ -271,7 +286,7 @@ export function ResourceEditor({ open, onClose, context, namespace, resourceType
         </div>
 
         <div className="px-4 pt-3 border-t border-edge">
-          <GuardrailBlock gate={gate} equivalent={hasChanges ? patchEquiv({ context, namespace, kind: resourceType, name, patch }) : null} />
+          <GuardrailBlock gate={gate} equivalent={hasChanges ? patchEquiv({ context, namespace, kind: crd ? crdKubectlNoun(crd) : resourceType, name, patch }) : null} />
         </div>
         <div className="flex items-center justify-end gap-2 px-4 py-3">
           <button

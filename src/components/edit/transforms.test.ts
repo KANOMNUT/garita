@@ -13,6 +13,8 @@ import {
   toEntries,
   seedHttpRoute,
   buildHttpRouteNext,
+  seedPeerAuthentication,
+  buildPeerAuthenticationNext,
 } from "./transforms";
 
 describe("cm", () => {
@@ -302,6 +304,86 @@ describe("httproute (mesh scope)", () => {
     const s = seedHttpRoute(live);
     s.rules[0].backends[0].weight = "1";
     buildHttpRouteNext(live, s);
+    expect(JSON.stringify(live)).toBe(frozen);
+  });
+});
+
+describe("httproute backend label", () => {
+  it("falls back to Service for a backend with no kind, and to Gateway for a parent", () => {
+    const s = seedHttpRoute({
+      spec: {
+        parentRefs: [{ group: "x.io", name: "p" }],
+        rules: [{ backendRefs: [{ group: "example.io", name: "legacy", port: 80 }] }],
+      },
+    });
+    expect(s.parents[0].label).toBe("Gateway/p (x.io)");
+    expect(s.rules[0].backends[0].label).toBe("Service/legacy (example.io)");
+  });
+});
+
+describe("peerauthentication", () => {
+  const live: Record<string, any> = {
+    metadata: { name: "reviews", namespace: "shop" },
+    spec: {
+      selector: { matchLabels: { app: "reviews", v: "1" } },
+      mtls: { mode: "STRICT" },
+      portLevelMtls: { "9080": { mode: "DISABLE" } },
+    },
+  };
+
+  it("seeds scope, labels and mode", () => {
+    expect(seedPeerAuthentication(live)).toEqual({
+      scope: "workloads",
+      matchLabels: [{ key: "app", value: "reviews" }, { key: "v", value: "1" }],
+      mode: "STRICT",
+    });
+    expect(seedPeerAuthentication({ spec: {} })).toEqual({ scope: "namespace", matchLabels: [], mode: "UNSET" });
+  });
+
+  it("untouched form yields no patch, even without a mode or a selector", () => {
+    expect(mergePatch(live, buildPeerAuthenticationNext(live, seedPeerAuthentication(live)))).toBeUndefined();
+    const bare = { metadata: { name: "default" }, spec: { selector: {} } };
+    expect(mergePatch(bare, buildPeerAuthenticationNext(bare, seedPeerAuthentication(bare)))).toBeUndefined();
+  });
+
+  it("a mode change touches only spec.mtls.mode", () => {
+    const s = seedPeerAuthentication(live);
+    s.mode = "PERMISSIVE";
+    expect(mergePatch(live, buildPeerAuthenticationNext(live, s))).toEqual({ spec: { mtls: { mode: "PERMISSIVE" } } });
+  });
+
+  it("switching to the whole namespace sends null for spec.selector and keeps portLevelMtls", () => {
+    const s = seedPeerAuthentication(live);
+    s.scope = "namespace";
+    const next = buildPeerAuthenticationNext(live, s);
+    expect(mergePatch(live, next)).toEqual({ spec: { selector: null } });
+    expect(next.spec.portLevelMtls).toEqual(live.spec.portLevelMtls);
+  });
+
+  it("editing a label replaces matchLabels and keeps the rest", () => {
+    const s = seedPeerAuthentication(live);
+    s.matchLabels = [{ key: "app", value: "ratings" }];
+    expect(mergePatch(live, buildPeerAuthenticationNext(live, s))).toEqual({
+      spec: { selector: { matchLabels: { app: "ratings", v: null } } },
+    });
+  });
+
+  it("switching from the whole namespace to workloads adds the selector, and a first mode is written", () => {
+    const ns = { metadata: { name: "default" }, spec: {} };
+    const s = seedPeerAuthentication(ns);
+    s.scope = "workloads";
+    s.matchLabels = [{ key: "app", value: "x" }];
+    s.mode = "STRICT";
+    expect(mergePatch(ns, buildPeerAuthenticationNext(ns, s))).toEqual({
+      spec: { selector: { matchLabels: { app: "x" } }, mtls: { mode: "STRICT" } },
+    });
+  });
+
+  it("never mutates live", () => {
+    const frozen = JSON.stringify(live);
+    const s = seedPeerAuthentication(live);
+    s.scope = "namespace";
+    buildPeerAuthenticationNext(live, s);
     expect(JSON.stringify(live)).toBe(frozen);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allWeightsZero, serialiseHttpRoute, validatePort, validateWeight, type HttpRule } from "./meshEmit";
+import { allWeightsZero, peerAuthEffect, serialiseHttpRoute, serialisePeerAuthentication, validatePort, validateWeight, type HttpRule } from "./meshEmit";
 
 const rule = (backendRefs: HttpRule["backendRefs"]): HttpRule => ({ pathType: "PathPrefix", pathValue: "/", backendRefs });
 
@@ -113,5 +113,68 @@ describe("field checks", () => {
     expect(allWeightsZero(["0", ""])).toBe(false);
     expect(allWeightsZero(["0", "5"])).toBe(false);
     expect(allWeightsZero([])).toBe(false);
+  });
+});
+
+describe("serialisePeerAuthentication", () => {
+  it("emits a whole-namespace policy with no selector", () => {
+    expect(serialisePeerAuthentication("security.istio.io/v1", "default", "shop", [], "namespace", [{ key: "app", value: "x" }], "STRICT")).toBe(
+      [
+        "apiVersion: security.istio.io/v1",
+        "kind: PeerAuthentication",
+        "metadata:",
+        "  name: default",
+        "  namespace: shop",
+        "spec:",
+        "  mtls:",
+        "    mode: STRICT",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("emits the workload labels under selector.matchLabels", () => {
+    const y = serialisePeerAuthentication(
+      "security.istio.io/v1beta1", "reviews", "shop", [{ key: "team", value: "a" }], "workloads",
+      [{ key: "app", value: "reviews" }, { key: "", value: "dropped" }], "PERMISSIVE",
+    );
+    expect(y).toBe(
+      [
+        "apiVersion: security.istio.io/v1beta1",
+        "kind: PeerAuthentication",
+        "metadata:",
+        "  name: reviews",
+        "  namespace: shop",
+        "  labels:",
+        "    team: a",
+        "spec:",
+        "  selector:",
+        "    matchLabels:",
+        "      app: reviews",
+        "  mtls:",
+        "    mode: PERMISSIVE",
+        "",
+      ].join("\n"),
+    );
+  });
+});
+
+describe("peerAuthEffect", () => {
+  it("is empty without a namespace", () => {
+    expect(peerAuthEffect("", "namespace", [])).toBe("");
+  });
+  it("describes a whole-namespace policy", () => {
+    expect(peerAuthEffect("shop", "namespace", [])).toBe("Applies to every workload in namespace shop.");
+  });
+  it("says may for istio-system", () => {
+    expect(peerAuthEffect("istio-system", "namespace", [])).toBe(
+      "In istio-system with no labels this may apply to the whole mesh, if istio-system is your mesh root namespace.",
+    );
+  });
+  it("lists the labels of a workload policy", () => {
+    expect(peerAuthEffect("shop", "workloads", [{ key: "app", value: "reviews" }, { key: "v", value: "1" }])).toBe(
+      "Applies to workloads in shop with labels app=reviews, v=1.",
+    );
+    expect(peerAuthEffect("shop", "workloads", [{ key: "", value: "" }])).toBe("Applies to workloads in shop that match the labels you add.");
   });
 });

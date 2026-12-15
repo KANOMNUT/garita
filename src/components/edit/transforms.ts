@@ -382,8 +382,9 @@ function isServiceBackend(b: any): boolean {
   return (b?.kind === undefined || b?.kind === null || b?.kind === "Service") && isCoreGroup(b?.group);
 }
 
-function refLabel(r: any): string {
-  const kind = strOf(r?.kind) || "Gateway";
+// An unset parentRef kind is Gateway; an unset backendRef kind is Service.
+function refLabel(r: any, defaultKind: "Gateway" | "Service"): string {
+  const kind = strOf(r?.kind) || defaultKind;
   const base = `${kind}/${strOf(r?.name)}`;
   const extras: string[] = [];
   if (strOf(r?.sectionName)) extras.push(`section ${r.sectionName}`);
@@ -422,7 +423,7 @@ export function seedHttpRoute(live: Obj): { parents: HttpParentView[]; rules: Ht
       editable: isServiceParent(p),
       name: strOf(p?.name),
       port: strOf(p?.port),
-      label: refLabel(p),
+      label: refLabel(p, "Gateway"),
     })),
     rules: rules.map((r, ri) => {
       const backends: any[] = Array.isArray(r?.backendRefs) ? r.backendRefs : [];
@@ -436,7 +437,7 @@ export function seedHttpRoute(live: Obj): { parents: HttpParentView[]; rules: Ht
           name: strOf(b?.name),
           port: strOf(b?.port),
           weight: strOf(b?.weight),
-          label: refLabel(b),
+          label: refLabel(b, "Service"),
         })),
       };
     }),
@@ -491,6 +492,45 @@ export function buildHttpRouteNext(live: Obj, s: { parents: HttpParentView[]; ru
       }
       rule.backendRefs = rebuilt;
     }
+  }
+  return next;
+}
+
+// ─── PeerAuthentication (security.istio.io, v2.6.0) ─────────────────────────
+
+export type PeerAuthState = {
+  scope: "namespace" | "workloads";
+  matchLabels: Entry[];
+  mode: string;
+};
+
+export function seedPeerAuthentication(live: Obj): PeerAuthState {
+  const labels = toEntries(live.spec?.selector?.matchLabels);
+  return {
+    scope: labels.length > 0 ? "workloads" : "namespace",
+    matchLabels: labels,
+    mode: typeof live.spec?.mtls?.mode === "string" ? live.spec.mtls.mode : "UNSET",
+  };
+}
+
+/**
+ * Clone `live` and mutate the modelled leaves: `spec.selector.matchLabels` and `spec.mtls.mode`. `portLevelMtls`, any
+ * other `selector` or `mtls` field and everything else rides along. Switching from workload labels to the whole
+ * namespace deletes `spec.selector` (the merge patch sends `null`); a policy that never had labels is left alone, so an
+ * untouched form yields no patch. The mode is written only when it differs from the live one, so a missing mode stays missing.
+ */
+export function buildPeerAuthenticationNext(live: Obj, s: PeerAuthState): Obj {
+  const next = structuredClone(live);
+  next.spec ??= {};
+  if (s.scope === "namespace") {
+    if (toEntries(live.spec?.selector?.matchLabels).length > 0) delete next.spec.selector;
+  } else {
+    next.spec.selector ??= {};
+    next.spec.selector.matchLabels = entriesToMap(s.matchLabels);
+  }
+  if ((live.spec?.mtls?.mode ?? "UNSET") !== s.mode) {
+    next.spec.mtls ??= {};
+    next.spec.mtls.mode = s.mode;
   }
   return next;
 }

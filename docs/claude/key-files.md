@@ -56,8 +56,8 @@ Section names are grep targets (`CLAUDE.md`, Detailed docs).
 | `src/utils/sessionId.ts` | `newSessionId()` (`randomUUID` or 32-char fallback), `stripShellPrefix` |
 | `src/components/Sparkline.tsx` | Inline SVG sparkline |
 | `src/components/ResourceCreator.tsx` | Kind-aware create modal (form or templated YAML), Dry run |
-| `src/components/create/` | Create forms: `emit.ts` (no React), `meshEmit.ts` + `meshEmit.test.ts` (no React: `serialiseHttpRoute` with Gateway and Service parents, `validatePort`, `validateWeight`, `allWeightsZero`), `fields.tsx`, `registry.ts` (`CREATE_FORM`), `forms/*.tsx`. 23 kinds |
-| `src/components/edit/` | Edit forms: `ResourceEditor.tsx`, `patch.ts` (RFC 7386, no React), `quantity.ts`, `transforms.ts`, `registry.ts` (`EDIT_FORM`), `forms/*.tsx`. 20 registrations (`transforms.ts` also holds the HTTPRoute mesh-scope transform, `seedHttpRoute` / `buildHttpRouteNext`) |
+| `src/components/create/` | Create forms: `emit.ts` (no React), `meshEmit.ts` + `meshEmit.test.ts` (no React: `serialiseHttpRoute` with Gateway and Service parents, `validatePort`, `validateWeight`, `allWeightsZero`), `fields.tsx`, `registry.ts` (`CREATE_FORM`, `MESH_CREATE_FORM`), `forms/*.tsx` (`forms/mesh.tsx`: the service mesh forms keyed by CRD name). 23 kinds |
+| `src/components/edit/` | Edit forms: `ResourceEditor.tsx`, `patch.ts` (RFC 7386, no React), `quantity.ts`, `transforms.ts`, `registry.ts` (`EDIT_FORM`, `MESH_EDIT_FORM`), `forms/*.tsx` (`forms/mesh.tsx`: the service mesh edit forms keyed by CRD name). 20 registrations (`transforms.ts` also holds the HTTPRoute mesh-scope transform, `seedHttpRoute` / `buildHttpRouteNext`) |
 | `src/components/ContextSwitcher.tsx` | Context switcher, identity editor, guardrails |
 | `src/components/NodeStrip.tsx` / `ClusterOverview.tsx` | Node usage bars; cluster summary |
 | `src/utils/nodeStrip.ts` | `stripColumns`, `CARD_MIN_PX`: the node strip's six columns with a minimum card width (`pods-logs.md` → NodeStrip layout) |
@@ -127,7 +127,7 @@ Section names are grep targets (`CLAUDE.md`, Detailed docs).
 | `src-tauri/src/commands/shell.rs` | Exec/attach shell sessions, `shell-output-{id}` / `shell-closed-{id}` |
 | `src-tauri/src/commands/portforward.rs` | Pod and Service port-forward (binds `127.0.0.1`) |
 | `src-tauri/src/commands/hpa.rs`, `pdb.rs`, `quotas.rs` | HPA; PDBs (`match_labels`); ResourceQuotas, LimitRanges, PriorityClasses |
-| `src-tauri/src/commands/crds.rs` | CRDs (`list_crds`, with `read_version`) and `list_crd_resources`; the custom resource commands (`get_custom_resource`, `get_custom_resource_yaml`, `get_custom_resource_yaml_neat`, `preview_custom_resource_yaml`, `apply_custom_resource_yaml`, `delete_custom_resource`) behind `cr_request` |
+| `src-tauri/src/commands/crds.rs` | CRDs (`list_crds`, with `read_version`) and `list_crd_resources`; the custom resource commands (`get_custom_resource`, `get_custom_resource_json`, `get_custom_resource_yaml`, `get_custom_resource_yaml_neat`, `preview_custom_resource_yaml`, `apply_custom_resource_yaml`, `patch_custom_resource`, `delete_custom_resource`) behind `cr_request` |
 | `src-tauri/src/commands/context.rs` | `list_contexts`, `get_current_context` |
 | `src-tauri/src/commands/kubeconfig.rs` | App-local kubeconfig registry, `load_merged_kubeconfig()` |
 | `src-tauri/src/commands/apply_file.rs` | Merge from file; `split_yaml_documents`; plurals via discovery |

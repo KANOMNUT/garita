@@ -10,10 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Mesh routes in the HTTPRoute forms.** New HTTPRoute has an **Attach to** choice: **Gateway (ingress)** or **Service (mesh)**. An HTTPRoute with a Service parent can now be edited with a form: change the parent Service, and change, add or remove backends and their weights. Everything else on the route is shown and kept. Gateway routes are still edited as YAML. The form also checks ports and weights before Create.
+- **Guided forms for Istio.** PeerAuthentication has a create form (**New PeerAuthentication** on its list) and an edit form (the pencil in its panel). The form says which workloads the policy applies to, explains each mTLS mode, and warns before `STRICT`. Fields the form doesn't show are kept when you save.
 
 ### Fixed
 
-- **An ArgoCD Application can no longer be replaced from the CRDs page.** Saving its YAML there replaced the whole object, which could clear a running sync and overwrite its status. Garita now refuses that save; Applications are edited from the ArgoCD view. Reading the YAML still works.
+- **An ArgoCD Application can no longer be replaced from the CRDs page.** Saving its YAML there replaced the whole object, which could clear a running sync and overwrite its status. Garita now refuses that save, and Edit is disabled there with the reason; Applications are edited from the ArgoCD view. Reading the YAML still works.
 
 ### Security
 
