@@ -22,9 +22,10 @@ import {
   validateLabelKey,
   emitResources,
 } from "../src/components/create/emit.ts";
-import { serialiseHttpRoute, serialisePeerAuthentication } from "../src/components/create/meshEmit.ts";
+import { serialiseHttpRoute, serialisePeerAuthentication, serialiseDestinationRule, serialiseVirtualService } from "../src/components/create/meshEmit.ts";
 import {
   seedHttpRoute, buildHttpRouteNext, seedPeerAuthentication, buildPeerAuthenticationNext,
+  seedDestinationRule, buildDestinationRuleNext, seedVirtualService, buildVirtualServiceNext,
 } from "../src/components/edit/transforms.ts";
 import { mergePatch, applyMergePatch } from "../src/components/edit/patch.ts";
 import { quantityToBytes, splitQuantity, unitMultiplier, validateQuantity } from "../src/components/edit/quantity.ts";
@@ -1207,7 +1208,7 @@ import type { DrainPodPreview, DrainPreview } from "../src/types/k8s.ts";
     const s = seed();
     s.rules[0].backends[0].weight = "";
     s.rules[0].backends.splice(1, 1);
-    s.rules[0].backends.push({ origIndex: null, editable: true, name: "  ", port: "80", weight: "", label: "" });
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "  ", port: "", weight: "", label: "" });
     const after = applyMergePatch(live, mergePatch(live, buildHttpRouteNext(live, s))) as any;
     assert.deepEqual(after.spec.rules[0].backendRefs, [
       { name: "reviews-v1", port: 9080, filters: [{ type: "RequestMirror" }] },
@@ -1255,6 +1256,87 @@ import type { DrainPodPreview, DrainPreview } from "../src/types/k8s.ts";
   assert.equal("selector" in after.spec, false);
   assert.deepEqual(after.spec.portLevelMtls, live.spec.portLevelMtls);
   assert.deepEqual(after.spec.mtls, { mode: "STRICT" });
+  assert.equal(JSON.stringify(live), frozen, "live is never mutated");
+}
+
+// ── Case 38 — DestinationRule (v2.6.0 F2c, K1.3) ──
+// Create: "Default (inherit)" emits no trafficPolicy key, subsets are emitted with their labels. Edit: a Default select
+// deletes only its own leaf, a subset's unmodelled fields survive a rename, and removing a row never moves another row's.
+{
+  const y = serialiseDestinationRule("networking.istio.io/v1", "reviews", "shop", [], "reviews", "", "LEAST_REQUEST", [
+    { origIndex: null, name: "v1", labels: [{ key: "version", value: "v1" }] },
+  ]);
+  assert.equal(
+    y,
+    "apiVersion: networking.istio.io/v1\nkind: DestinationRule\nmetadata:\n  name: reviews\n  namespace: shop\nspec:\n  host: reviews\n  trafficPolicy:\n    loadBalancer:\n      simple: LEAST_REQUEST\n  subsets:\n    - name: v1\n      labels:\n        version: v1\n",
+  );
+  assert.ok(!y.includes("tls"));
+
+  const live = {
+    metadata: { name: "reviews", namespace: "shop" },
+    spec: {
+      host: "reviews",
+      trafficPolicy: { tls: { mode: "SIMPLE", sni: "x" }, loadBalancer: { simple: "RANDOM", localityLbSetting: { enabled: true } } },
+      subsets: [
+        { name: "v1", labels: { version: "v1" }, trafficPolicy: { loadBalancer: { simple: "RANDOM" } } },
+        { name: "v2", labels: { version: "v2" }, extra: 1 },
+      ],
+    },
+  };
+  const frozen = JSON.stringify(live);
+  assert.equal(mergePatch(live, buildDestinationRuleNext(live, seedDestinationRule(live))), undefined);
+  const s = seedDestinationRule(live);
+  s.tlsMode = "";
+  s.subsets.splice(0, 1);
+  const after = applyMergePatch(live, mergePatch(live, buildDestinationRuleNext(live, s))) as any;
+  assert.deepEqual(after.spec.trafficPolicy.tls, { sni: "x" }, "Default deletes only tls.mode");
+  assert.deepEqual(after.spec.trafficPolicy.loadBalancer, live.spec.trafficPolicy.loadBalancer);
+  assert.deepEqual(after.spec.subsets, [live.spec.subsets[1]], "the surviving subset keeps its own fields");
+  assert.equal(JSON.stringify(live), frozen, "live is never mutated");
+}
+
+// ── Case 39 — VirtualService (v2.6.0 F2d, K1.3) ──
+// Create: the match, subset, port and weight appear only when set. Edit: a route's and a destination's unmodelled fields
+// (retries, headers), a match the form cannot model and tcp routes all survive; adding or removing a row moves nothing.
+{
+  const y = serialiseVirtualService("networking.istio.io/v1", "reviews", "shop", [], ["reviews"], [], [
+    {
+      origIndex: null, matchType: "prefix", matchValue: "/r", matchKept: null, extras: [],
+      destinations: [{ origIndex: null, host: "reviews", subset: "v1", port: "9080", weight: "100" }],
+    },
+  ]);
+  assert.equal(
+    y,
+    "apiVersion: networking.istio.io/v1\nkind: VirtualService\nmetadata:\n  name: reviews\n  namespace: shop\nspec:\n  hosts:\n    - reviews\n  http:\n    - match:\n        - uri:\n            prefix: /r\n      route:\n        - destination:\n            host: reviews\n            subset: v1\n            port:\n              number: 9080\n          weight: 100\n",
+  );
+
+  const live = {
+    metadata: { name: "reviews", namespace: "shop" },
+    spec: {
+      hosts: ["reviews"],
+      http: [
+        { match: [{ uri: { prefix: "/r" } }], retries: { attempts: 2 }, route: [{ destination: { host: "reviews", subset: "v1" }, weight: 90, headers: { request: { set: { a: "b" } } } }, { destination: { host: "reviews", subset: "v2" }, weight: 10 }] },
+        { match: [{ headers: { x: { exact: "y" } } }], route: [{ destination: { host: "other" } }] },
+      ],
+      tcp: [{ route: [{ destination: { host: "db" } }] }],
+    },
+  };
+  const frozen = JSON.stringify(live);
+  assert.equal(mergePatch(live, buildVirtualServiceNext(live, seedVirtualService(live))), undefined);
+  const s = seedVirtualService(live);
+  s.routes[0].destinations[0].weight = "50";
+  s.routes[0].destinations[1].weight = "50";
+  s.routes.splice(1, 1);
+  const after = applyMergePatch(live, mergePatch(live, buildVirtualServiceNext(live, s))) as any;
+  assert.deepEqual(after.spec.http[0].retries, { attempts: 2 });
+  assert.deepEqual(after.spec.http[0].route[0], { destination: { host: "reviews", subset: "v1" }, weight: 50, headers: { request: { set: { a: "b" } } } });
+  assert.deepEqual(after.spec.tcp, live.spec.tcp);
+  assert.equal(after.spec.http.length, 1);
+  const s2 = seedVirtualService(live);
+  s2.routes[0].destinations.splice(0, 1);
+  const kept = buildVirtualServiceNext(live, s2);
+  assert.deepEqual(kept.spec.http[1], live.spec.http[1], "a route with a match the form cannot model is untouched");
+  assert.deepEqual(kept.spec.http[0].route, [live.spec.http[0].route[1]]);
   assert.equal(JSON.stringify(live), frozen, "live is never mutated");
 }
 

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { vsRoutesValid } from "../create/meshEmit";
 import { mergePatch } from "./patch";
 import {
   buildConfigMapNext,
@@ -15,6 +16,10 @@ import {
   buildHttpRouteNext,
   seedPeerAuthentication,
   buildPeerAuthenticationNext,
+  seedDestinationRule,
+  buildDestinationRuleNext,
+  seedVirtualService,
+  buildVirtualServiceNext,
 } from "./transforms";
 
 describe("cm", () => {
@@ -295,7 +300,7 @@ describe("httproute (mesh scope)", () => {
     const s = seedHttpRoute(live);
     s.rules[0].backends.splice(1, 1);
     s.rules[0].backends.push({ origIndex: null, editable: true, name: "v3", port: "9080", weight: "5", label: "" });
-    s.rules[0].backends.push({ origIndex: null, editable: true, name: "", port: "80", weight: "", label: "" });
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "", port: "", weight: "", label: "" });
     expect(buildHttpRouteNext(live, s).spec.rules[0].backendRefs.map((b: any) => b.name)).toEqual(["v1", "legacy", "v3"]);
   });
 
@@ -384,6 +389,288 @@ describe("peerauthentication", () => {
     const s = seedPeerAuthentication(live);
     s.scope = "namespace";
     buildPeerAuthenticationNext(live, s);
+    expect(JSON.stringify(live)).toBe(frozen);
+  });
+});
+
+describe("peerauthentication without a spec", () => {
+  it("an untouched form on an object with no spec yields no patch", () => {
+    const bare = { metadata: { name: "default", namespace: "shop" } };
+    expect(mergePatch(bare, buildPeerAuthenticationNext(bare, seedPeerAuthentication(bare)))).toBeUndefined();
+  });
+});
+
+describe("destinationrule", () => {
+  const live: Record<string, any> = {
+    metadata: { name: "reviews", namespace: "shop" },
+    spec: {
+      host: "reviews",
+      trafficPolicy: {
+        tls: { mode: "SIMPLE", sni: "reviews.example.com" },
+        loadBalancer: { simple: "ROUND_ROBIN", localityLbSetting: { enabled: true } },
+        connectionPool: { tcp: { maxConnections: 10 } },
+      },
+      subsets: [
+        { name: "v1", labels: { version: "v1" }, trafficPolicy: { loadBalancer: { simple: "RANDOM" } } },
+        { name: "v2", labels: { version: "v2" }, extra: "keep" },
+        { name: "v3", labels: { version: "v3" }, trafficPolicy: { tls: { mode: "DISABLE" } } },
+      ],
+    },
+  };
+  const edit = (fn: (s: ReturnType<typeof seedDestinationRule>) => void, base = live) => {
+    const s = seedDestinationRule(base);
+    fn(s);
+    return buildDestinationRuleNext(base, s);
+  };
+
+  it("seeds the modelled fields", () => {
+    const s = seedDestinationRule(live);
+    expect([s.host, s.tlsMode, s.lbMode, s.tlsKept, s.lbKept]).toEqual(["reviews", "SIMPLE", "ROUND_ROBIN", null, null]);
+    expect(s.subsets.map((r) => [r.origIndex, r.name, r.labels])).toEqual([
+      [0, "v1", [{ key: "version", value: "v1" }]],
+      [1, "v2", [{ key: "version", value: "v2" }]],
+      [2, "v3", [{ key: "version", value: "v3" }]],
+    ]);
+  });
+
+  it("an untouched form yields no patch, also on an object with no spec or with kept values", () => {
+    expect(mergePatch(live, buildDestinationRuleNext(live, seedDestinationRule(live)))).toBeUndefined();
+    const bare = { metadata: { name: "r" } };
+    expect(mergePatch(bare, buildDestinationRuleNext(bare, seedDestinationRule(bare)))).toBeUndefined();
+    const kept = { spec: { host: "r", trafficPolicy: { tls: { mode: "MUTUAL", clientCertificate: "/c" }, loadBalancer: { consistentHash: { useSourceIp: true } } } } };
+    const s = seedDestinationRule(kept);
+    expect([s.tlsKept, s.lbKept]).toEqual(["MUTUAL", "consistentHash"]);
+    expect(mergePatch(kept, buildDestinationRuleNext(kept, s))).toBeUndefined();
+  });
+
+  it("Default deletes only its own leaf and keeps a parent that holds other keys", () => {
+    expect(mergePatch(live, edit((s) => { s.tlsMode = ""; }))).toEqual({ spec: { trafficPolicy: { tls: { mode: null } } } });
+    expect(mergePatch(live, edit((s) => { s.lbMode = ""; }))).toEqual({ spec: { trafficPolicy: { loadBalancer: { simple: null } } } });
+  });
+
+  it("Default removes a parent only when the delete left it empty", () => {
+    const only = { spec: { host: "r", trafficPolicy: { tls: { mode: "SIMPLE" } } } };
+    expect(mergePatch(only, edit((s) => { s.tlsMode = ""; }, only))).toEqual({ spec: { trafficPolicy: null } });
+  });
+
+  it("a kept MUTUAL or consistentHash is never written", () => {
+    const kept = { spec: { host: "r", trafficPolicy: { tls: { mode: "MUTUAL" }, loadBalancer: { consistentHash: { httpHeaderName: "x" } } } } };
+    const next = edit((s) => { s.host = "r2"; s.tlsMode = "SIMPLE"; s.lbMode = "RANDOM"; }, kept);
+    expect(mergePatch(kept, next)).toEqual({ spec: { host: "r2" } });
+  });
+
+  it("sets a first tls mode and balancer on a rule that has none", () => {
+    const plain = { spec: { host: "r" } };
+    expect(mergePatch(plain, edit((s) => { s.tlsMode = "ISTIO_MUTUAL"; s.lbMode = "LEAST_REQUEST"; }, plain))).toEqual({
+      spec: { trafficPolicy: { tls: { mode: "ISTIO_MUTUAL" }, loadBalancer: { simple: "LEAST_REQUEST" } } },
+    });
+  });
+
+  it("a renamed subset keeps its own unmodelled fields and no other row changes", () => {
+    const next = edit((s) => { s.subsets[0].name = "stable"; });
+    expect(next.spec.subsets[0]).toEqual({ name: "stable", labels: { version: "v1" }, trafficPolicy: { loadBalancer: { simple: "RANDOM" } } });
+    expect(next.spec.subsets.slice(1)).toEqual(live.spec.subsets.slice(1));
+  });
+
+  it("removing or adding a row never shifts another row's unmodelled fields", () => {
+    const removed = edit((s) => { s.subsets.splice(0, 1); });
+    expect(removed.spec.subsets).toEqual([live.spec.subsets[1], live.spec.subsets[2]]);
+    const added = edit((s) => {
+      s.subsets.splice(1, 1);
+      s.subsets.push({ origIndex: null, name: "v4", labels: [{ key: "version", value: "v4" }] });
+    });
+    expect(added.spec.subsets).toEqual([live.spec.subsets[0], live.spec.subsets[2], { name: "v4", labels: { version: "v4" } }]);
+  });
+
+  it("drops a new row that was never filled in, and deletes subsets when the last row goes", () => {
+    const blank = edit((s) => { s.subsets.push({ origIndex: null, name: "", labels: [{ key: "", value: "" }] }); });
+    expect(mergePatch(live, blank)).toBeUndefined();
+    const none = edit((s) => { s.subsets = []; });
+    expect(mergePatch(live, none)).toEqual({ spec: { subsets: null } });
+  });
+
+  it("never mutates live", () => {
+    const frozen = JSON.stringify(live);
+    edit((s) => { s.tlsMode = ""; s.subsets.splice(1, 1); });
+    expect(JSON.stringify(live)).toBe(frozen);
+  });
+});
+
+describe("httproute refs in another namespace, labels and drops (FB-TL1)", () => {
+  const route = (spec: Record<string, any>): Record<string, any> => ({ metadata: { name: "r", namespace: "frontend" }, spec });
+
+  it("shows and keeps a parentRef that names another namespace", () => {
+    const live = route({
+      parentRefs: [
+        { group: "", kind: "Service", name: "reviews", namespace: "backend", port: 9080 },
+        { group: "", kind: "Service", name: "local", namespace: "frontend" },
+        { group: "", kind: "Service", name: "plain" },
+      ],
+    });
+    const s = seedHttpRoute(live);
+    expect(s.parents.map((p) => p.editable)).toEqual([false, true, true]);
+    expect(s.parents[0].label).toBe("Service/reviews (namespace backend)");
+    expect(mergePatch(live, buildHttpRouteNext(live, s))).toBeUndefined();
+  });
+
+  it("shows and keeps a backendRef that names another namespace", () => {
+    const live = route({
+      parentRefs: [{ group: "", kind: "Service", name: "p" }],
+      rules: [{ backendRefs: [{ kind: "Service", name: "reviews", namespace: "backend", port: 9080, weight: 5 }, { name: "mine", port: 80 }] }],
+    });
+    const s = seedHttpRoute(live);
+    expect(s.rules[0].backends.map((b) => b.editable)).toEqual([false, true]);
+    expect(s.rules[0].backends[0].label).toBe("Service/reviews (namespace backend)");
+    s.rules[0].backends[1].weight = "9";
+    expect(buildHttpRouteNext(live, s).spec.rules[0].backendRefs[0]).toEqual(live.spec.rules[0].backendRefs[0]);
+  });
+
+  it("names the Gateway API group on a Service ref, and hides it on a Gateway", () => {
+    const s = seedHttpRoute(route({
+      parentRefs: [{ group: "gateway.networking.k8s.io", kind: "Service", name: "p" }, { group: "gateway.networking.k8s.io", kind: "Gateway", name: "edge" }],
+    }));
+    expect(s.parents[0].label).toBe("Service/p (gateway.networking.k8s.io)");
+    expect(s.parents[1].label).toBe("Gateway/edge");
+  });
+
+  it("marks a rule that is already all-zero", () => {
+    const s = seedHttpRoute(route({ rules: [{ backendRefs: [{ name: "a", port: 80, weight: 0 }, { name: "b", port: 80, weight: 0 }] }, { backendRefs: [{ name: "a", port: 80, weight: 0 }, { name: "b", port: 80 }] }] }));
+    expect(s.rules.map((r) => r.wasAllZero)).toEqual([true, false]);
+  });
+
+  it("keeps a new backend with a port or weight but no Service (the form blocks Save on it)", () => {
+    const live = route({ rules: [{ backendRefs: [{ name: "a", port: 80 }] }] });
+    const s = seedHttpRoute(live);
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "", port: "9080", weight: "20", label: "" });
+    expect(buildHttpRouteNext(live, s).spec.rules[0].backendRefs).toHaveLength(2);
+  });
+});
+
+describe("virtualservice", () => {
+  const live: Record<string, any> = {
+    metadata: { name: "reviews", namespace: "shop" },
+    spec: {
+      hosts: ["reviews"],
+      gateways: ["mesh"],
+      exportTo: ["."],
+      http: [
+        {
+          match: [{ uri: { prefix: "/reviews" } }],
+          retries: { attempts: 3 },
+          route: [
+            { destination: { host: "reviews", subset: "v1", port: { number: 9080 } }, weight: 90, headers: { request: { set: { x: "1" } } } },
+            { destination: { host: "reviews", subset: "v2" }, weight: 10 },
+          ],
+        },
+        { match: [{ headers: {} }], route: [{ destination: { host: "ratings" } }], timeout: "5s" },
+        { match: [{ uri: { exact: "/a" } }, { uri: { exact: "/b" } }], route: [{ destination: { host: "x" } }] },
+        { mirror: { host: "shadow" }, route: [{ destination: { host: "plain" } }] },
+      ],
+      tcp: [{ route: [{ destination: { host: "db" } }] }],
+    },
+  };
+  live.spec.http[1].match = [{ headers: { "end-user": { exact: "jason" } } }];
+  const edit = (fn: (s: ReturnType<typeof seedVirtualService>) => void, base = live) => {
+    const s = seedVirtualService(base);
+    fn(s);
+    return buildVirtualServiceNext(base, s);
+  };
+
+  it("seeds routes, what is kept and what is shown as text", () => {
+    const s = seedVirtualService(live);
+    expect(s.hosts).toEqual(["reviews"]);
+    expect(s.gateways).toEqual(["mesh"]);
+    expect(s.hasTcpTls).toBe(true);
+    expect(s.routes.map((r) => [r.matchType, r.matchValue, r.matchKept])).toEqual([
+      ["prefix", "/reviews", null],
+      ["", "", "headers"],
+      ["", "", "uri exact /a; uri exact /b"],
+      ["", "", null],
+    ]);
+    expect(s.routes.map((r) => r.extras)).toEqual([["retries"], ["timeout"], [], ["mirror"]]);
+    expect(s.routes[0].destinations.map((d) => [d.host, d.subset, d.port, d.weight])).toEqual([
+      ["reviews", "v1", "9080", "90"],
+      ["reviews", "v2", "", "10"],
+    ]);
+  });
+
+  it("an untouched form yields no patch, also on an object with no spec", () => {
+    expect(mergePatch(live, buildVirtualServiceNext(live, seedVirtualService(live)))).toBeUndefined();
+    const bare = { metadata: { name: "r" } };
+    expect(mergePatch(bare, buildVirtualServiceNext(bare, seedVirtualService(bare)))).toBeUndefined();
+  });
+
+  it("a redirect route has no destinations: it never gains `route` and never blocks another change", () => {
+    const redirect = { spec: { hosts: ["a"], http: [{ match: [{ port: 80 }], redirect: { scheme: "https" } }, { route: [{ destination: { host: "a" } }] }] } };
+    const s = seedVirtualService(redirect);
+    expect(mergePatch(redirect, buildVirtualServiceNext(redirect, s))).toBeUndefined();
+    s.routes[1].destinations[0].host = "b";
+    expect(vsRoutesValid(s.routes)).toBe(true);
+    expect(buildVirtualServiceNext(redirect, s).spec.http[0]).toEqual(redirect.spec.http[0]);
+  });
+
+  it("an object with only tcp or tls routes needs no HTTP route", () => {
+    const s = seedVirtualService({ spec: { hosts: ["db"], tcp: [{ route: [{ destination: { host: "db" } }] }] } });
+    expect(vsRoutesValid(s.routes, s.hasTcpTls)).toBe(true);
+    expect(vsRoutesValid(s.routes)).toBe(false);
+  });
+
+  it("a weight change keeps the route's and the destination's unmodelled fields", () => {
+    const next = edit((s) => { s.routes[0].destinations[0].weight = "50"; s.routes[0].destinations[1].weight = "50"; });
+    expect(next.spec.http[0].retries).toEqual({ attempts: 3 });
+    expect(next.spec.http[0].route[0]).toEqual({ destination: { host: "reviews", subset: "v1", port: { number: 9080 } }, weight: 50, headers: { request: { set: { x: "1" } } } });
+    expect(next.spec.http.slice(1)).toEqual(live.spec.http.slice(1));
+    expect(next.spec.tcp).toEqual(live.spec.tcp);
+    expect(next.spec.exportTo).toEqual(["."]);
+  });
+
+  it("a blank subset, port or weight deletes only its own key; port goes only when empty", () => {
+    const next = edit((s) => { s.routes[0].destinations[0].subset = ""; s.routes[0].destinations[0].port = ""; s.routes[0].destinations[0].weight = ""; });
+    expect(next.spec.http[0].route[0]).toEqual({ destination: { host: "reviews" }, headers: { request: { set: { x: "1" } } } });
+  });
+
+  it("changes a match, and clears it with Any request", () => {
+    expect(edit((s) => { s.routes[0].matchType = "regex"; s.routes[0].matchValue = "/r.*"; }).spec.http[0].match).toEqual([{ uri: { regex: "/r.*" } }]);
+    expect(edit((s) => { s.routes[0].matchType = ""; }).spec.http[0].match).toBeUndefined();
+  });
+
+  it("never rewrites a match the form cannot model", () => {
+    const next = edit((s) => { s.routes[1].destinations[0].host = "ratings-v2"; });
+    expect(next.spec.http[1].match).toEqual(live.spec.http[1].match);
+    expect(next.spec.http[1].timeout).toBe("5s");
+    expect(next.spec.http[2]).toEqual(live.spec.http[2]);
+  });
+
+  it("removing or adding a route or destination never shifts another row's unmodelled fields", () => {
+    const removed = edit((s) => { s.routes.splice(0, 1); });
+    expect(removed.spec.http).toEqual(live.spec.http.slice(1));
+    const dest = edit((s) => { s.routes[0].destinations.splice(0, 1); });
+    expect(dest.spec.http[0].route).toEqual([live.spec.http[0].route[1]]);
+    const added = edit((s) => {
+      s.routes[0].destinations.push({ origIndex: null, host: "reviews", subset: "v3", port: "", weight: "0" });
+      s.routes.push({ origIndex: null, matchType: "prefix", matchValue: "/n", matchKept: null, extras: [], destinations: [{ origIndex: null, host: "n", subset: "", port: "", weight: "" }] });
+    });
+    expect(added.spec.http[0].route[2]).toEqual({ destination: { host: "reviews", subset: "v3" }, weight: 0 });
+    expect(added.spec.http[0].route.slice(0, 2)).toEqual(live.spec.http[0].route);
+    expect(added.spec.http[4]).toEqual({ match: [{ uri: { prefix: "/n" } }], route: [{ destination: { host: "n" } }] });
+  });
+
+  it("drops a new route or destination nobody filled in", () => {
+    const blank = edit((s) => {
+      s.routes[0].destinations.push({ origIndex: null, host: "", subset: "", port: "", weight: "" });
+      s.routes.push({ origIndex: null, matchType: "", matchValue: "", matchKept: null, extras: [], destinations: [{ origIndex: null, host: "", subset: "", port: "", weight: "" }] });
+    });
+    expect(mergePatch(live, blank)).toBeUndefined();
+  });
+
+  it("edits hosts and gateways, and omits gateways when emptied", () => {
+    const next = edit((s) => { s.hosts = ["reviews", " ", "*.example.com"]; s.gateways = []; });
+    expect(mergePatch(live, next)).toEqual({ spec: { hosts: ["reviews", "*.example.com"], gateways: null } });
+  });
+
+  it("never mutates live", () => {
+    const frozen = JSON.stringify(live);
+    edit((s) => { s.routes.splice(1, 1); s.hosts = ["x"]; });
     expect(JSON.stringify(live)).toBe(frozen);
   });
 });

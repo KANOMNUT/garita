@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { X, Loader2, AlertTriangle } from "lucide-react";
 import { useResourceJson, usePatchResource, useCustomResourceJson, usePatchCustomResource } from "../../hooks/useResources";
@@ -71,6 +71,9 @@ export function ResourceEditor({ open, onClose, context, namespace, resourceType
   const identity = useClusterIdentity(context);
   const gate = useWriteGate(context, open);
   const isTopmost = useModalLayer(open);
+  // The close 2 s after a save. Cleared when the editor opens again (or unmounts), so a reopened editor is not closed under the user.
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(closeTimer.current), []);
 
   // Stable across re-renders — required so each form's own reporting
   // useEffect (registry.ts's frozen contract) can safely list only its own
@@ -87,6 +90,7 @@ export function ResourceEditor({ open, onClose, context, namespace, resourceType
   // form's first reporting effect fires.
   useEffect(() => {
     if (open) {
+      clearTimeout(closeTimer.current);
       setMode("form");
       setBase(undefined);
       setNext(undefined);
@@ -181,14 +185,11 @@ export function ResourceEditor({ open, onClose, context, namespace, resourceType
         if (key) qc.invalidateQueries({ queryKey: [key, context] });
         qc.invalidateQueries({ queryKey: ["resource-yaml"] });
         qc.invalidateQueries({ queryKey: ["resource-json"] });
-        if (crd) {
-          qc.invalidateQueries({ queryKey: ["crd-resources", context] });
-          qc.invalidateQueries({ queryKey: ["custom-resource", context] });
-        }
+        if (crd) qc.invalidateQueries({ queryKey: ["custom-resource", context] }); // "crd-resources" is `key` above
         return;
       }
       setStatus({ msg: result, ok: true });
-      if (!dryRun) setTimeout(() => onClose(), 2000);
+      if (!dryRun) closeTimer.current = setTimeout(() => onClose(), 2000);
     } catch (e) {
       setStatus({ msg: (e as any)?.message ?? String(e), ok: false });
     } finally {

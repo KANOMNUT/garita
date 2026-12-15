@@ -169,9 +169,10 @@ export function SelectField(p: {
   hint?: string;
   error?: string;
 }) {
-  const [isCustom, setIsCustom] = useState(
-    () => !!p.allowCustom && p.value !== "" && !p.options.includes(p.value),
-  );
+  // Text-input mode is only ever entered by the "custom…" option or the user typing. It is not derived from the value at
+  // mount: the list is usually still loading then, so a real Service would open as free text. A value outside the list is
+  // kept as an option below, so nothing is lost.
+  const [isCustom, setIsCustom] = useState(false);
   const isDisabled = p.loading || p.disabled;
   const ring = p.error ? "ring-bad/50" : "ring-edge focus:ring-accent/40";
   const note = p.error ? (

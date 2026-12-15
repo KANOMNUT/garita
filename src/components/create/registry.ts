@@ -35,7 +35,7 @@ import { WORKLOAD_FORMS } from "./forms/workloads";
 import { NETWORK_FORMS } from "./forms/networking";
 import { STORAGE_FORMS } from "./forms/storage";
 import { RBAC_FORMS } from "./forms/rbac";
-import { PeerAuthenticationForm } from "./forms/mesh";
+import { DestinationRuleForm, PeerAuthenticationForm, VirtualServiceForm } from "./forms/mesh";
 
 export interface CreateFormProps {
   context: string;
@@ -55,7 +55,9 @@ export interface MeshCreateFormProps extends CreateFormProps {
 
 /** Guided create forms for custom resources, keyed by CRD name (`<plural>.<group>`), so they show from every way into the list. */
 export const MESH_CREATE_FORM: Record<string, (props: MeshCreateFormProps) => JSX.Element> = {
+  "destinationrules.networking.istio.io": DestinationRuleForm,
   "peerauthentications.security.istio.io": PeerAuthenticationForm,
+  "virtualservices.networking.istio.io": VirtualServiceForm,
 };
 
 export const CREATE_FORM: Partial<Record<CreatableKind, CreateForm>> = {

@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Mesh routes in the HTTPRoute forms.** New HTTPRoute has an **Attach to** choice: **Gateway (ingress)** or **Service (mesh)**. An HTTPRoute with a Service parent can now be edited with a form: change the parent Service, and change, add or remove backends and their weights. Everything else on the route is kept. Gateway routes are still edited as YAML. The form also checks ports and weights before Create.
-- **Guided forms for Istio.** PeerAuthentication has a create form (**New PeerAuthentication** on its list) and an edit form (the pencil in its panel). The form says which workloads the policy applies to, explains each mTLS mode, and warns before `STRICT`. Fields the form doesn't show are kept when you save.
+- **Guided forms for Istio.** VirtualService, DestinationRule and PeerAuthentication have a create form (**New VirtualService** and so on, on the kind's list) and an edit form (the pencil in the object's panel). VirtualService covers hosts, gateways and HTTP routes with weights; DestinationRule covers the host, TLS mode, load balancer and subsets; PeerAuthentication says which workloads it applies to, explains each mTLS mode and warns before `STRICT`. Fields a form doesn't show are kept when you save.
 
 ### Fixed
 

@@ -361,8 +361,9 @@ export function IngressEditForm({ context, namespace, name: _name, live, onChang
 const YAML_TAB = "Edit in the YAML tab.";
 const NO_LAST_BACKEND = "Each rule needs at least one backend. Use YAML to remove the rule.";
 
-// A new row with a blank name is dropped by buildHttpRouteNext, so it is not a problem.
-const isDroppedRow = (b: HttpBackendView) => b.editable && b.origIndex === null && b.name.trim() === "";
+// A new row with nothing typed in it is dropped by buildHttpRouteNext, so it is not a problem.
+const isDroppedRow = (b: HttpBackendView) =>
+  b.editable && b.origIndex === null && b.name.trim() === "" && b.port.trim() === "" && b.weight.trim() === "";
 
 function backendProblems(b: HttpBackendView): { name: string; port: string; weight: string } {
   if (!b.editable || isDroppedRow(b)) return { name: "", port: "", weight: "" };
@@ -376,7 +377,7 @@ function backendProblems(b: HttpBackendView): { name: string; port: string; weig
 function ruleProblem(r: HttpRuleView): string {
   const kept = r.backends.filter((b) => !isDroppedRow(b));
   if (r.hasBackends && kept.length === 0) return NO_LAST_BACKEND;
-  if (kept.every((b) => b.editable) && allWeightsZero(kept.map((b) => b.weight))) return "At least one backend needs a weight above 0.";
+  if (!r.wasAllZero && kept.every((b) => b.editable) && allWeightsZero(kept.map((b) => b.weight))) return "At least one backend needs a weight above 0.";
   return "";
 }
 
@@ -464,14 +465,14 @@ export function HttpRouteEditForm({ context, namespace, name: _name, live, onCha
                   {r.backends.map((b, bi) => {
                     if (!b.editable) {
                       return (
-                        <p key={bi} className="mono text-[11.5px] text-mute mb-1.5">
+                        <p key={b.origIndex ?? `new-${bi}`} className="mono text-[11.5px] text-mute mb-1.5">
                           {b.label} <span className="text-[10.5px]">(read-only, kept)</span>
                         </p>
                       );
                     }
                     const err = backendProblems(b);
                     return (
-                      <div key={bi} className="flex items-end gap-1.5 mb-1.5">
+                      <div key={b.origIndex ?? `new-${bi}`} className="flex items-end gap-1.5 mb-1.5">
                         <div className="flex-1">
                           <SelectField
                             label="Service"

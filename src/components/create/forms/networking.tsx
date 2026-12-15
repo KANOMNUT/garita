@@ -730,7 +730,10 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
     attach === "Gateway"
       ? gatewayParents.some((p) => p.name.trim() !== "")
       : serviceParents.length > 0 && serviceParents.every((p) => p.name.trim() !== "" && !validatePort(p.port));
-  const hasRule = rules.some((r) => r.backendRefs.some((b) => b.name.trim() !== "" && b.port.trim() !== ""));
+  // Every rule has a backend, and every backend a Service and a port: an empty one would be emitted as `name: ""`.
+  const hasRule =
+    rules.length > 0 &&
+    rules.every((r) => r.backendRefs.length > 0 && r.backendRefs.every((b) => b.name.trim() !== "" && b.port.trim() !== ""));
   const backendsOk = rules.every(
     (r) =>
       r.backendRefs.every((b) => !validatePort(b.port) && !validateWeight(b.weight)) &&
@@ -756,21 +759,30 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
     setParentsTouched(true);
     setGatewayParents(gatewayParents.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
   };
-  const removeGateway = (i: number) => setGatewayParents(gatewayParents.filter((_, idx) => idx !== i));
+  const removeGateway = (i: number) => {
+    setParentsTouched(true);
+    setGatewayParents(gatewayParents.filter((_, idx) => idx !== i));
+  };
   const addGateway = () => setGatewayParents([...gatewayParents, { name: "", sectionName: "" }]);
 
   const updateService = (i: number, patch: Partial<HttpServiceParent>) => {
     setParentsTouched(true);
     setServiceParents(serviceParents.map((p, idx) => (idx === i ? { ...p, ...patch } : p)));
   };
-  const removeService = (i: number) => setServiceParents(serviceParents.filter((_, idx) => idx !== i));
+  const removeService = (i: number) => {
+    setParentsTouched(true);
+    setServiceParents(serviceParents.filter((_, idx) => idx !== i));
+  };
   const addService = () => setServiceParents([...serviceParents, { name: "", port: "" }]);
 
   const updateRule = (i: number, patch: Partial<HttpRule>) => {
     setRulesTouched(true);
     setRules(rules.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
   };
-  const removeRule = (i: number) => setRules(rules.filter((_, idx) => idx !== i));
+  const removeRule = (i: number) => {
+    setRulesTouched(true);
+    setRules(rules.filter((_, idx) => idx !== i));
+  };
   const addRule = () => setRules([...rules, { pathType: "PathPrefix", pathValue: "/", backendRefs: [newHttpBackendRef()] }]);
 
   const updateBackendRef = (ri: number, bi: number, patch: Partial<HttpBackendRef>) => {
@@ -781,8 +793,10 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
       ),
     );
   };
-  const removeBackendRef = (ri: number, bi: number) =>
+  const removeBackendRef = (ri: number, bi: number) => {
+    setRulesTouched(true);
     setRules(rules.map((r, idx) => (idx !== ri ? r : { ...r, backendRefs: r.backendRefs.filter((_, bidx) => bidx !== bi) })));
+  };
   const addBackendRef = (ri: number) =>
     setRules(rules.map((r, idx) => (idx !== ri ? r : { ...r, backendRefs: [...r.backendRefs, newHttpBackendRef()] })));
 
@@ -812,11 +826,10 @@ function HttpRouteForm({ context, namespace, onChange }: CreateFormProps) {
             ))}
           </div>
         </div>
-        {switchedFrom && (
-          <p role="status" className="text-[10.5px] text-mute mt-1">
-            Parents for {switchedFrom} are kept if you switch back.
-          </p>
-        )}
+        {/* Always rendered: a live region added together with its text is often not announced. */}
+        <p role="status" className={`text-[10.5px] text-mute ${switchedFrom ? "mt-1" : ""}`}>
+          {switchedFrom ? `Parents for ${switchedFrom} are kept if you switch back.` : ""}
+        </p>
       </div>
       {attach === "Gateway" ? (
         <Section label="Parent Refs" action={<AddButton onClick={addGateway} label="add parent" />}>
