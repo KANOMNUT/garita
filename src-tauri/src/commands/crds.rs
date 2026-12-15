@@ -1,7 +1,7 @@
 use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::{
     CustomResourceDefinition as K8sCRD, CustomResourceDefinitionVersion,
 };
-use kube::{api::{ApiResource, DynamicObject, ListParams}, Api};
+use kube::{api::{ApiResource, DynamicObject, ListParams, Patch, PatchParams}, Api};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -361,6 +361,17 @@ fn cr_journal_kind(plural: &str, group: &str) -> String {
     format!("{}.{}", plural, group)
 }
 
+/// The two YAML replace commands refuse an ArgoCD Application: a replace rewrites the whole object,
+/// which can clear a running sync `.operation` and overwrite `status`. Applications are edited from
+/// the ArgoCD view. Keyed on group and plural, because the plural is what reaches the URL (`kind` is
+/// never checked against it). Reads stay open. Runs after `cr_request`, before connecting.
+fn refuse_argo_application_replace(group: &str, plural: &str) -> Result<(), String> {
+    if group == "argoproj.io" && plural == "applications" {
+        return Err(format!("Unsupported resource type: {}", cr_journal_kind(plural, group)));
+    }
+    Ok(())
+}
+
 fn cr_api(client: kube::Client, ar: &ApiResource, ns: Option<&str>) -> Api<DynamicObject> {
     match ns {
         Some(ns) => Api::namespaced_with(client, ns, ar),
@@ -390,6 +401,71 @@ pub async fn get_custom_resource(
         Err(kube::Error::Api(ae)) if ae.code == 404 => Ok(None),
         Err(e) => Err(format!("Failed to get {}: {}", kind, e)),
     }
+}
+
+/// One custom resource object, raw: the whole `DynamicObject` as JSON (`apiVersion`, `metadata`
+/// with `resourceVersion` and `managedFields`, `spec`, `status`), no filtering and no neat. The guided
+/// edit forms clone it, change the leaves they model and send a merge patch, so it must be what the
+/// API server has. A missing object is an `Err` (as `get_resource_json` and the YAML reads), shown
+/// by the editor as a load error. Not logged (a read, like `get_custom_resource`).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // flat CRD fields, as the v2.4.1 six
+pub async fn get_custom_resource_json(
+    context: String,
+    group: String,
+    version: String,
+    kind: String,
+    plural: String,
+    scope: String,
+    namespace: String,
+    name: String,
+) -> Result<serde_json::Value, String> {
+    let (ar, ns) = cr_request(&group, &version, &kind, &plural, &scope, &namespace, &name)?;
+    let client = client_for_context(&context).await
+        .map_err(|e| format!("Failed to connect: {}", e))?;
+    let obj = cr_api(client, &ar, ns).get(&name).await
+        .map_err(|e| format!("Failed to get {}: {}", kind, e))?;
+    serde_json::to_value(&obj).map_err(|e| format!("Failed to serialize {}: {}", kind, e))
+}
+
+/// Merge-patch one custom resource (`Patch::Merge` only: no server-side apply, no strategic merge,
+/// no field manager). The Ok strings are `patch_resource`'s, because `ResourceEditor` treats a
+/// dry-run reply without "dry run" as a real write. Logged on every attempt that is not a dry run,
+/// failures and `cr_request` refusals included (the body runs in an `async` block).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // flat CRD fields plus the patch, as the v2.4.1 six
+pub async fn patch_custom_resource(
+    context: String,
+    group: String,
+    version: String,
+    kind: String,
+    plural: String,
+    scope: String,
+    namespace: String,
+    name: String,
+    patch: serde_json::Value,
+    dry_run: Option<bool>,
+) -> Result<String, String> {
+    let dry = dry_run.unwrap_or(false);
+    let result: Result<String, String> = async {
+        let (ar, ns) = cr_request(&group, &version, &kind, &plural, &scope, &namespace, &name)?;
+        let client = client_for_context(&context).await
+            .map_err(|e| format!("Failed to connect: {}", e))?;
+        let pp = PatchParams { dry_run: dry, ..Default::default() };
+        cr_api(client, &ar, ns).patch(&name, &pp, &Patch::Merge(&patch)).await
+            .map_err(|e| format!("Failed to patch {}: {}", kind, e))?;
+        if dry {
+            Ok(format!("{}/{} would be patched (dry run)", kind, name))
+        } else {
+            Ok(format!("{}/{} patched", kind, name))
+        }
+    }
+    .await;
+    if !dry {
+        crate::app_log::log_write(&context, "patch", &cr_journal_kind(&plural, &group), &namespace, &name,
+            Some(&patch), &result);
+    }
+    result
 }
 
 /// The shared fetch of the two YAML reads (one function, a `neat` flag, like `fetch_resource_yaml`).
@@ -499,6 +575,7 @@ pub async fn preview_custom_resource_yaml(
 ) -> Result<YamlSavePreview, String> {
     crate::app_log::log_read("preview_custom_resource_yaml", &context);
     let (ar, ns) = cr_request(&group, &version, &kind, &plural, &scope, &namespace, &name)?;
+    refuse_argo_application_replace(&group, &plural)?;
     if let Some(p) = pods::invalid_yaml_preview(&yaml) {
         return Ok(p);
     }
@@ -534,6 +611,7 @@ pub async fn apply_custom_resource_yaml(
 ) -> Result<(), String> {
     let result: Result<(), String> = async {
         let (ar, ns) = cr_request(&group, &version, &kind, &plural, &scope, &namespace, &name)?;
+        refuse_argo_application_replace(&group, &plural)?;
         let client = client_for_context(&context).await
             .map_err(|e| format!("Failed to connect: {}", e))?;
         let namespaced = ns.is_some();
@@ -798,7 +876,7 @@ mod tests {
         );
     }
 
-    /// Calls all six commands with `group` on a context that does not exist and expects `want` from
+    /// Calls all eight commands with `group` on a context that does not exist and expects `want` from
     /// each: the request check runs before `client_for_context`, so never "Failed to connect".
     async fn assert_six_refuse(group: &str, want: &str) {
         let args = || {
@@ -823,9 +901,47 @@ mod tests {
             apply_custom_resource_yaml(c, g, v, k, p, s, ns, n, "a: 1".into()).await.expect_err("apply"),
             want
         );
+        let (c, g, v, k, p, s, ns, n) = args();
+        assert_eq!(get_custom_resource_json(c, g, v, k, p, s, ns, n).await.expect_err("json"), want);
+        let (c, g, v, k, p, s, ns, n) = args();
+        assert_eq!(
+            patch_custom_resource(c, g, v, k, p, s, ns, n, json!({"a": 1}), None).await.expect_err("patch"),
+            want
+        );
     }
 
-    /// All six commands run `cr_request` before they connect: with an empty group each returns the
+    /// The two YAML replace commands refuse an ArgoCD Application after `cr_request` and before they
+    /// connect (the context does not exist, so "Failed to connect" would mean the guard did not run).
+    /// The reads and the merge patch are not in the guard.
+    #[tokio::test]
+    async fn yaml_replace_refuses_an_argocd_application_before_connecting() {
+        let want = "Unsupported resource type: applications.argoproj.io";
+        let args = || {
+            ("no-such-context".to_string(), "argoproj.io".to_string(), "v1alpha1".to_string(),
+             "Application".to_string(), "applications".to_string(), "Namespaced".to_string(),
+             "argocd".to_string(), "guestbook".to_string())
+        };
+        let (c, g, v, k, p, s, ns, n) = args();
+        assert_eq!(
+            preview_custom_resource_yaml(c, g, v, k, p, s, ns, n, "a: 1".into()).await.expect_err("preview"),
+            want
+        );
+        let (c, g, v, k, p, s, ns, n) = args();
+        assert_eq!(
+            apply_custom_resource_yaml(c, g, v, k, p, s, ns, n, "a: 1".into()).await.expect_err("apply"),
+            want
+        );
+        // Only the pair is refused: another group with the plural, or this group with another plural.
+        assert!(refuse_argo_application_replace("argoproj.io", "applications").is_err());
+        assert!(refuse_argo_application_replace("acme.io", "applications").is_ok());
+        assert!(refuse_argo_application_replace("argoproj.io", "appprojects").is_ok());
+        // A read is not refused: it gets as far as connecting.
+        let (c, g, v, k, p, s, ns, n) = args();
+        let err = get_custom_resource_yaml(c, g, v, k, p, s, ns, n).await.expect_err("read");
+        assert!(err.starts_with("Failed to connect"), "{}", err);
+    }
+
+    /// All eight commands run `cr_request` before they connect: with an empty group each returns the
     /// request error, never "Failed to connect" (the context does not exist).
     #[tokio::test]
     async fn every_command_refuses_an_empty_group_before_connecting() {

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **An ArgoCD Application can no longer be replaced from the CRDs page.** Saving its YAML there replaced the whole object, which could clear a running sync and overwrite its status. Garita now refuses that save; Applications are edited from the ArgoCD view. Reading the YAML still works.
+
 ## [2.5.0] - 2026-12-13
 
 ### Added
