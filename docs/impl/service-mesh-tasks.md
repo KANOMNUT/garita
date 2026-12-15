@@ -2,7 +2,290 @@
 
 **Status:** FROZEN 2026-12-10 (Addendum A). **Version:** v2.4.2 kube bump first; P1 + M1 + M2 v2.5.0; P2 v2.6.0 (A.7). **Branch:** `docs/k8s-1.36-1.38-and-mesh`. **Owner:** tech-lead.
 
-**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum K1 > Addendum K0 > Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
+**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum K2 > Addendum K1 > Addendum K0 > Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
+
+---
+
+## Addendum K2 (FROZEN 2026-12-15)
+
+Redesign of the mesh pages and foldable Sidebar sections, written against `feat/v2.6.0` at `a54018f`. Task **F3** builds it; there is **no Rust work** and no new Tauri command. Line numbers are those of `a54018f`.
+
+User request (verbatim, without its last sentence, which asks for the v2.6.0 bump and the release docs): "I need to re-design service mesh page to modern same as pods page, showing resources and detail in own page same as pod page not link to CRDs page and in left side bar I need a action group up each topic but I don't know wording give me ui for action for group topic."
+
+### K2.1 User decisions (2026-12-15)
+
+- **U-K2-1, Sidebar:** collapsible sections. A chevron header per topic ("▾ WORKLOADS" open, "▸ NETWORKING 7" folded, with its item count), remembered per section, and one small button at the top that reads "Collapse all" or "Expand all".
+- **U-K2-2, mesh page:** a summary strip on top, kind tabs, one objects table for the selected kind, and the detail panel at the right on a row click. It never leaves the mesh page.
+- **U-K2-3, namespace picker:** the mesh pages show and follow the TopBar namespace picker, like Pods. Cluster-scoped kinds ignore it.
+
+No user call is open. K2.9 lists the details decided here with their defaults.
+
+### K2.2 The design in short
+
+**The four kind pages (Istio, Linkerd, Cilium, Other meshes) become a frame around the existing `crd-instances` view.** They are `mainView === "resources"`, `activeResource === "crd-instances"` plus `meshPage` (the former `crdOrigin`, renamed). The frame draws the title, the strip and the tabs; the table is today's `CRDInstanceView`, the panel is today's `CustomResourcePanel` in today's host. The Overview stays the one page of `mainView === "mesh"`.
+
+Why this and not a second object list inside `mainView === "mesh"`: every rule the request needs is already keyed on `crd-instances` (panel host, creator, `⌘N`, picker, refresh, saved searches, permissions). The other way adds a `mainView === "mesh"` branch to each of them, and `openCreator` would also have to ignore the hidden `activeResource` (it opens the Helm install dialog when that is `helm`, `App.tsx:418`).
+
+```
+ [ctx] / [all namespaces v] / istio                              [refresh] [search] [saved] [New v]
+
+ Istio  [APIs found]
+ Garita reads which APIs this cluster serves. It can't tell whether a mesh control plane is running.
+ +-- API GROUPS -------------+ +-- NAMESPACES ENROLLED --+ +-- MESH ROUTES -----------+
+ | 3                         | | 12 / 31                 | | 7  in all namespaces     |
+ | networking.istio.io/v1 +2 | | Show namespaces (14)    | | Show   New mesh route…   |
+ +---------------------------+ +-------------------------+ +--------------------------+
+ [ Traffic | Routes | Security | Telemetry | Extensions | Control plane | More kinds ]
+   VirtualService   DestinationRule   Istio Gateway   ServiceEntry   Sidecar   …
+ VirtualService  [12 total]  networking.istio.io/v1                        [New VirtualService]
+ +----------------------------------------------------------------+ +-- detail panel --------+
+ | Name            Namespace        Age                     [bin] | | VirtualService         |
+```
+
+### K2.3 State and data flow in `App.tsx` (frozen)
+
+```ts
+// The mesh kind page on screen. Non-null implies activeResource === "crd-instances" (the effect at :367 clears it with crdTarget).
+const [meshPage, setMeshPage] = useState<MeshKindsPage | null>(null);
+const { data: meshRows } = useMeshApis(currentContext);      // same query as the Sidebar: no extra request
+const meshFirstCrd = useMemo(
+  () => (meshPage ? meshSections(meshPage, meshRows ?? [])[0]?.rows[0]?.crd ?? null : null),
+  [meshPage, meshRows],
+);
+const shownCrd = crdTarget ?? meshFirstCrd;                  // the CRD whose objects are on screen, from both entries
+const meshRoutes = !!meshPage && shownCrd?.name === GATEWAY_HTTPROUTE_CRD;
+const meshActive: MeshPage | null = mainView === "mesh" ? "overview"
+  : mainView === "resources" && activeResource === "crd-instances" ? meshPage : null;
+```
+
+**`shownCrd` replaces every read of `crdTarget`** except its own definition: `App.tsx:730` to `:736`, `:1080` to `:1086`, `:1150`, `:1218`. It is derived, never set by an effect. On the CRDs-page route it equals `crdTarget`, so nothing changes there.
+
+| Site (`a54018f`) | Change |
+|---|---|
+| `meshPage` `:197`, `crdOrigin` `:200`, `meshFocus` `:202` | One state remains, `meshPage` (above). `meshFocus` is deleted. |
+| `openCrdInstances` `:241` | `setCrdOrigin(null)` becomes `setMeshPage(null)`. |
+| `handleRefresh` `:312` | The `crd-instances` path also invalidates the three mesh keys (`MESH_QUERY_KEY`, `namespaces`, `httproutes`) when `meshPage` is set. The `mainView === "mesh"` branch stays for the Overview. One local helper for both. Add `meshPage` to the deps. |
+| `activeQueryKey` `:344` | Before the `pods` case: `meshPage && !shownCrd` gives `[MESH_QUERY_KEY, ctx]` (a state card: Refresh re-checks and spins); `meshRoutes` gives `["httproutes", ctx]`. Otherwise unchanged (`crd-resources`). |
+| `[namespace, activeResource]` effect `:360` | `setCrdOrigin(null)` becomes `setMeshPage(null)`. A namespace change still keeps `crdTarget` and `meshPage`, and closes the panel. |
+| Context switch `:377` | Unchanged code. `crdTarget` clears, `meshPage` stays, so the page shows the first kind the new cluster serves. The "Pick a kind on the Istio page…" fallback (`:1096` to `:1103`) loses its mesh branch. |
+| `openCreator` `:410` | `setCreatorParentKind(meshRoutes ? "Service" : undefined)`, and pin: `if (shownCrd) setCrdTarget(shownCrd)`. |
+| `openMesh` `:452` | Two branches. **`"overview"`:** clear the search, `setMainView("mesh")`, and return (`setActiveResource` would set `mainView` back to `"resources"`). **A kind page:** when it is not the current `meshPage`, clear `selectedResource`, `selectedCr`, `crdTarget` and the search, then `setMeshPage(page)`; in both cases end this branch with `setActiveResource("crd-instances")`. Coming back to the same page keeps its tab and panel, as Pods does. |
+| `openMeshKind` `:461` | Becomes `pickMeshKind(crd)`: clear `selectedResource`, `selectedCr` and the search, then `setCrdTarget(crd)`. |
+| `backToMesh` `:470` | Deleted. |
+| `openMeshRoutes` `:480` | Kept, used by the Overview only. |
+| `openNewMeshRoute` `:485` | Becomes `(routesCrd) => { pickMeshKind(routesCrd); setCreatorParentKind("Service"); setCreatorOpen(true); }`. It no longer leaves the page or moves the picker. |
+| `openCrdsPage` `:496` | Deleted; its callers use `() => setActiveResource("crd")` (the `cilium.io` prefill was its only argument). |
+| Sidebar `:708` | `meshActive={meshActive}`. The CRDs row rule (`Sidebar.tsx:241`) is unchanged. |
+| TopBar `:723` | `meshPage={meshActive}`; `crdNamespaced`, the saved-search key and label, and the New label read `shownCrd`; with `meshRoutes` the label is "New mesh route…". |
+| `MeshView` mount `:780` | The Overview only. A second mount, for the kind pages, sits inside the resources container at `:1079` and takes the list as `children`. |
+| List `:1079` | `meshRoutes` renders `HttpRouteView` with `routeFilter="mesh"` and no `onRouteFilter` (its filter group is already optional, `ResourceViews.tsx:2683`), selecting into `selectedResource` (`kind: "httproute"`). Otherwise `CRDInstanceView` with `key={shownCrd.name}` (a tab change resets sort and scroll) and `onBack` only when `meshPage` is null. One list expression, wrapped in `MeshView` when `meshPage` is set. |
+| `onSelect` `:1085` | Also `setCrdTarget(shownCrd)` (the pin, below). The HTTPRoute tab needs no pin: it is never a page's first kind, so `pickMeshKind` has already set `crdTarget`. |
+| Panel host `:1131`, `:1150` | Unchanged. `ResourceDetailPanel` already renders for any `selectedResource` outside the Pods view, so a mesh route opens its normal panel with the v2.6.0 edit form. The guard of `CustomResourcePanel` compares with `shownCrd`. |
+| `ResourceCreator` `:1212` | `resourceType={creatorParentKind === "Service" ? "httproute" : activeResource}`; `crd` is `shownCrd` on `crd-instances`, and undefined when `creatorParentKind === "Service"`. |
+
+**The pin, and why it exists.** `list_mesh_apis` answers Ok with a failed group left out, or with every row `unknown` and no groups (`resource-types.md`, `list_mesh_apis`). A refresh that hits such a moment would turn `meshFirstCrd` into null or into another kind, and the panel, with unsaved YAML, or the open creator would disappear. So opening a row or the creator writes `shownCrd` into `crdTarget`. The panel is hosted beside the frame, so it also survives while the frame shows "Couldn't check for Istio APIs."
+
+**Every `setSelectedCr(null)` site after K2:** the `[namespace, activeResource]` effect, the context switch, Esc, the panel's `onClose` and `onNavigate`, the delete's `onDeleted`, `openMesh` (another page) and `pickMeshKind`. The last two are needed because a tab click and a move from the CRDs page to a mesh page change neither `namespace` nor `activeResource`.
+
+### K2.4 `src/utils/mesh.ts` and `src/utils/resourceQueryKey.ts` (frozen)
+
+```ts
+// resourceQueryKey.ts
+export type MeshKindsPage = Exclude<MeshPage, "overview">;                       // was MeshKindOrigin
+export const MESH_PAGES: Record<MeshPage, { label: string; breadcrumb: string }>; // placeholder dropped; TopBar holds "Filter meshes…"
+
+// mesh.ts
+export const GATEWAY_HTTPROUTE_CRD = "httproutes.gateway.networking.k8s.io";
+export interface MeshKindRow { label: string; note: string | undefined; crd: CRD }  // key = crd.name
+export interface MeshSection { title: string; note?: string; rows: MeshKindRow[] }
+export function meshSections(page: MeshKindsPage, rows: readonly MeshApis[]): MeshSection[];
+```
+
+- **`meshSections` returns `[]` unless the page's mesh is `installed`.** Today it lists kinds for an `absent` Cilium row too (`cilium.io` without `ciliumenvoyconfigs`); `shownCrd` would then name a kind behind a "not served" card.
+- **`page === "other"`:** one section per found generic mesh, titled with its label, kinds in group then kind order. `otherMeshes` is folded into it.
+- **Routes is a section on all three curated pages:** `{ title: "Routes", kinds: [Gateway API HTTPRoute, GRPCRoute] }`, after Traffic on Istio, after Policies on Cilium (renamed from "Mesh routes"); Linkerd keeps its three. They still come from the `gamma` row, so they are absent when the Gateway API is not served.
+- **`link` and `more` are deleted.** Cilium's other kinds (CiliumNode and so on) go under "More kinds" like the other meshes, which removes a sentence and a link to the CRDs page. `MORE_KINDS_TITLE` becomes "More kinds" (it is a tab now). `MESH_KINDS` becomes `Record<CuratedMesh, MeshKindSection[]>`.
+- **Notes** (one line under the tabs): the two in `KIND_NOTES`, plus `gateway.networking.k8s.io/HTTPRoute`: "HTTPRoutes with a Service parent, whichever mesh handles them. All HTTPRoutes are in Networking." The AWS Lattice section note: "Its Gateways and HTTPRoutes are in Networking." (text, no links).
+- **Deleted:** `filterSections`, `otherMeshes`, and the `key`, `group`, `groupVersion`, `scope` and `link` fields of `MeshKindRow`.
+
+### K2.5 Components (frozen)
+
+```ts
+// mesh/MeshView.tsx: heading, chip, intro line, status line, whole-query failure and skeleton, then the page
+MeshView(p: {
+  context: string; page: MeshPage;
+  search?: string;                      // Overview only
+  crd?: CRD | null;                     // shownCrd
+  onOpenPage: (page: MeshPage) => void;
+  onPickKind?: (crd: CRD) => void;
+  onNewRoute?: (routesCrd: CRD) => void;
+  onOpenRoutes?: () => void;            // Overview only
+  onOpenCrds: () => void;
+  children?: React.ReactNode;           // the objects list, built by App
+})
+```
+
+- **States keep a home** (none may be lost with `MeshOtherPage`):
+
+| State | Where |
+|---|---|
+| Detection loading | `MeshView`: skeleton and the polite status line |
+| Whole query failed, or `allUnknown(rows)` | `MeshView`: one "Couldn't check for service meshes." card with Retry |
+| Curated mesh `unknown` | `MeshKindPage`: `CheckFailed` with Retry |
+| Curated mesh `absent` | `MeshKindPage`: `NotInstalled` with Open CRDs and Back to overview |
+| Other meshes, none found | `MeshKindPage`: one `CheckFailed` per `unknown` generic row; with none `unknown`, today's "No other meshes found." card |
+| Other meshes, some found and some `unknown` | One line above the tabs per failed mesh ("Couldn't check for {label} APIs." and the message), one Retry |
+| Objects list: loading, 403, error, empty, no search hit | `GenericResourceTable`, unchanged |
+
+- **`MeshKindPage.tsx`** handles all four kind pages: states, the Cilium caveat strip, the summary strip, the tabs, the note line, `children` in a `flex-1 min-h-[220px] flex flex-col` box. The page root scrolls only when the window is too low for that minimum.
+- **`MeshKinds.tsx`** becomes the tabs: two rows, `role="group"` named "Kind groups" and "{Section} kinds", buttons with `aria-current="true"` on the open one (the panel tab-strip pattern; not an ARIA tablist, which would need arrow keys). The open section is the one that holds `crd.name`: no state of its own. A section button picks its first kind; the open section and the open kind do nothing. Both rows `flex-wrap`. Two rows and not one, because Istio can serve about 20 kinds and the list pane is about 490 px wide at 1280 px with the panel open.
+- **Summary strip:** `MetricCard`, exported from `ClusterOverview.tsx` (no other change there; pass `text-mute` spans as `sub`, because its default sub colour is `dim`). The numbers are cluster-wide, as `ClusterOverview` is on Pods, and say "in all namespaces".
+  - API groups: the count; `groupSummary` with all groups in the tooltip. Other meshes: "Meshes found" `{n} / {generic}` with the labels, then API groups; no other card.
+  - Namespaces enrolled (`MeshEnrollment.tsx`): `{enrolled} / {total}` and a "Show namespaces ({rows})" button that opens today's table in a `Popover` (`left-0 right-0 top-full`; the strip is `relative`, so the popover spans it and is not cut in a narrow pane; `max-h-72` scroll inside), with the counting sentence and "About these labels" as plain text in it. Cilium: "Cilium has no per-namespace enrollment."
+  - Mesh routes (`MeshRoutesCard.tsx`): the count, **Show** (picks the HTTPRoute tab) and **New mesh route…** (read-only reason as today). Both buttons exist only when the page has the HTTPRoute row. `useMeshRouteCount` and `routeCountError` stay for the Overview.
+  - Loading shows "–" and what is being read; a 403 and an error keep today's sentences, with Retry on an error.
+- **`CRDInstanceView`:** `origin` is deleted, `onBack` is optional and the "All CRDs" button shows only with it.
+- **`TopBar.tsx`:** `meshPage?: MeshPage | null` with **no default** (today's default `"overview"` would name the mesh on every view). Breadcrumb from `meshPage` when set. The picker stays hidden for `mainView === "mesh"`; on a kind page `viewHidesNamespacePicker("crd-instances", …)` decides, unchanged: shown for a namespaced kind, hidden for a cluster-scoped kind and on a state card. Placeholder "Filter meshes…" for `mainView === "mesh"`, else the resource placeholder: the search filters objects.
+- **Deleted:** `MeshOtherPage.tsx`, the kind rows, `data-kind-key`, `focusKey`, `onFocused`, the focus effect (`MeshView.tsx:64`), `GroupChip`, `CardSection`, `SECTION_LABEL`, `NoAccess` (already unused), and any other `MeshParts` export left without a reader.
+
+**Exits that stay, each with a visible label:** "Open CRDs" on a card for a mesh that is not found, in the Overview's "What Garita looks for" and on its no-mesh strip (Garita knows no kind there); the Overview's Mesh routes row, which opens HTTPRoutes; "Managed by" and the links of the standard panels, as on Pods. **No control leads from a kind Garita knows to the CRDs page.**
+
+### K2.6 Sidebar sections (frozen)
+
+```ts
+// src/utils/sidebarSections.ts (no React) + sidebarSections.test.ts
+export const SIDEBAR_SECTIONS = ["Health", "Workloads", "Networking", "Service mesh", "Config & Storage",
+  "Access Control", "Cluster", "Helm", "GitOps"] as const;
+export type SidebarSectionName = (typeof SIDEBAR_SECTIONS)[number];
+export function loadFolded(): SidebarSectionName[];   // localStorage["sidebar-folded"], a JSON array
+export function saveFolded(folded: readonly SidebarSectionName[]): void;
+```
+
+- The app has no shared preference helper; the pattern is a load/save pair in try/catch, as `loadCrdGrouping` / `saveCrdGrouping` (`src/utils/crds.ts:37`). Unknown names are dropped; a missing, corrupt or blocked store reads as `[]` (all open, the first-run state). A failed write keeps the choice for the session.
+- `Sidebar` holds `useState(loadFolded)`; the toggle sets the state and saves in the click handler. No effect, no store.
+- `SidebarSection` gets `label: SidebarSectionName`, `open`, `onToggle`. The header is a `<button type="button" aria-expanded aria-controls>`: `ChevronRight` (turned when open, `aria-hidden`), the label, and when folded the count. The count is `Children.toArray(children).length`, never a written number. Accessible name: "Networking" open, "Networking, 7 items" folded (visible digits `aria-hidden`, the rest `sr-only`, as in the group header of `GenericResourceTable.tsx:429`). One item reads "1 item".
+- **A folded section still shows the row of the page the user is on** (`items.filter((c) => isValidElement<NavItemProps>(c) && c.props.active)`). So the "exactly one row is lit" rule holds, the palette and the command line can open a page in a folded section, and nothing unfolds by itself.
+- The header is a control now, so its text moves from `text-dim` at 10 px to `text-mute` at 10.5 px, with the `focus-visible:ring-2 ring-inset ring-accent/70` ring.
+- The button at the top of the scrolling area reads **Collapse all** while any section is open and **Expand all** when all are folded; `aria-label` "Collapse all sections" / "Expand all sections".
+
+### K2.7 Rest of U-K1-4, and the fixes of the K2 re-check
+
+`58a77af` removed one line. Still to remove:
+- `YamlSaveGate.tsx`: the `hasForm` and `onOpenForm` props, `dropped`, the `acknowledge` block (`:150`), the callout (`:215` to `:240`), the `dropped.length` conditions (`:102`, `:213`), the `AlertTriangle` and `PRODUCT_NAME` imports. Callers: `CustomResourcePanel.tsx:431`, `DetailPanel.tsx:1508`, `ResourceDetailPanel.tsx:3760`.
+- `diffRows.ts`: the `"dropped"` member of `DiffState`, `DELETED`, `tokenizeAt`, `deleteAt`, `compactDeleted`, `getAtPath`, `removePaths`, `droppedRows`, `YamlSaveDiff`. `yamlSaveDiff(live, result)` returns a `DiffResult`.
+- `diffRows.test.ts`: the `dropped by schema` block, except the "identical object has no differences" test and its `changeCountText` assertions, which stay.
+- `DiffRows.tsx`: the `dropped` entry of the four maps and the branch at `:120`.
+- `ConfirmModal.tsx`: `acknowledge` (`:97`, `:146`, `:168`, `:173`, `:179`, `:372`); `YamlSaveGate` was its only caller.
+- Comments: `mergePreview.ts:17`, `types/k8s.ts` above `dropped_paths` ("always `[]` since v2.5.0").
+- The `dropped_paths` field stays in Rust and in `types/k8s.ts`.
+
+Fixes from the re-check of `99b2a9f` (no must-fix; report in `K2-tech-lead.md`):
+- **S1** A delegate VirtualService has no hosts (Istio reference: "It must be empty for a delegate VirtualService."), but the edit form always requires one (`edit/forms/mesh.tsx:105`, `create/forms/mesh.tsx:354`), so it can never be saved. `seedVirtualService` gains `hostsOptional` (no live host); the form then neither blocks nor shows the message. Create is unchanged.
+- **S2** A live subset may have no labels (the field is not required), but the form demands one (`create/meshEmit.ts:232`, `create/forms/mesh.tsx:267`). `DrSubset` gains `labelsOptional?: boolean`, set by the seed for such a row. New rows are unchanged.
+- **N1** `edit/transforms.ts:742`: compare `wanted ?? []` with `el.match ?? []`, so a live `match: []` yields no patch from an untouched form.
+
+### K2.8 Render-loop risks (vitest runs in node and cannot see one)
+
+| New code | Why it cannot loop |
+|---|---|
+| `shownCrd` / `meshFirstCrd` | `useMemo` on `[meshPage, meshRows]`. Never an effect that sets `crdTarget`; never `meshRows ?? []` as a dependency (a new array each render). |
+| `children` of `MeshView` | Built in render. Do not wrap `MeshView` in `memo` and do not key an effect on `children`. |
+| Sidebar folding | `useState(loadFolded)`. Never `useSyncExternalStore` with a snapshot that parses storage: a new array per call re-renders for ever (the `useAppearance` rule in `ui.md`). |
+| `MeshView` status effect (existing) | Keyed on the `summary` string. Two `MeshView`s can be mounted (the hidden kind page and the Overview); each has its own state. |
+
+F3 opens every mesh page and folds a section in a running app once before it reports, or says that it could not. U31 repeats it.
+
+### K2.9 Decided here (defaults), and skipped
+
+| # | Decision | Reason |
+|---|---|---|
+| D1 | The Overview keeps the picker hidden. | It lists no objects and all its numbers are cluster-wide; a picker there would do nothing. |
+| D2 | Mesh routes are a tab on the mesh page (the Networking view with the mesh filter), not a link. | U-K2-2, "never leaves the mesh page". It is the same component and panel, so Networking → HTTPRoutes is unchanged. |
+| D3 | A tab change clears the search and closes the panel. | Every other kind change does. |
+| D4 | Opening a page from the Sidebar shows its first kind; returning to the same page keeps its tab and panel. | As Pods; nothing is stored. Like every resource view, the hidden kind page stays mounted and keeps its 30 s poll behind the Overview, Health or Settings. |
+| D5 | The saved-search key stays `crd-instances:<crd name>`, shared with the CRDs page. | Same objects, same filter. |
+| D6 | The search set to the new name after a create from a form stays for every kind (`App.tsx:1220`). | Documented in `ui.md` and accepted in UX 30; it only lacks a CHANGELOG line. |
+| D7 | The Overview gets the strip and the Pods card look in the last chunk, which may be cut. | The request is about the pages with objects. |
+| D8 | On a state card (no kind shown) New and `⌘N` open the blank YAML editor, "New resource…". | What every list without a form does; no extra branch. Before K2 they were inert on mesh pages, and they stay inert on the Overview. |
+
+**Skipped for v2.6.0, per-kind columns** (hosts, mTLS mode, subsets). `CRDResource` is `{ name, namespace, age }` by rule (`resource-types.md`, plan D2). Two ways to get one useful column:
+- A curated `summary: String` filled in `list_crd_resources`, which already reads the whole objects: one pure function and its test in Rust (about 60 lines), one field, one column and a header map in TypeScript (about 15 lines), the doc rule, `cargo` gates and `make live`.
+- Printer columns through the Table `Accept` header (A.2 DA5): larger, but it serves every CRD, with the columns the CRD author chose and no per-kind table.
+
+Recommendation: skip now, then build printer columns as its own task. The detail panel shows one object's content today.
+
+**Also skipped:** object counts on the tabs (one list call per kind), remembering the tab across restarts, arrow keys in the tabs, a sticky Collapse all, folding by right-click or Alt-click, setting the picker from the enrollment list.
+
+### K2.10 Ownership, chunks and commits
+
+**F3** (frontend-engineer) owns: `src/App.tsx`, `src/components/{Sidebar,TopBar,ClusterOverview,ResourceViews,YamlSaveGate,DiffRows,ConfirmModal,CustomResourcePanel,DetailPanel,ResourceDetailPanel}.tsx`, `src/components/mesh/**`, `src/components/create/{meshEmit.ts,meshEmit.test.ts,forms/mesh.tsx}`, `src/components/edit/{transforms.ts,transforms.test.ts,forms/mesh.tsx}`, `src/utils/{mesh,diffRows,sidebarSections}.ts` with their tests, `src/utils/{resourceQueryKey,mergePreview}.ts`, `src/types/k8s.ts` (one comment), `docs/claude/{ui,resource-types,key-files,writes}.md`. In `ResourceViews.tsx` it touches `CRDInstanceView` only; `ResourceDetailPanel.tsx` and `DetailPanel.tsx` only for K2.7. The main session owns `CHANGELOG.md`, `CLAUDE.md`, `README.md` and `docs/claude/open-items.md`.
+
+One chunk per run; F3 stops and reports after each, and the main session commits.
+
+| Chunk | Content | Commit |
+|---|---|---|
+| F3a | S1, S2, N1 with one test each; the `ui.md` permission lines (K2.11) | `fix(mesh): …` |
+| F3b | K2.3, K2.4, K2.5 without the Overview change; `mesh.test.ts`; docs | `feat(mesh): …` |
+| F3c | K2.6 with its test; docs | `feat(sidebar): …` |
+| F3d | The K2.7 removals; docs | `refactor(yaml): …` |
+| F3e | D7, the Overview look | `style(mesh): …` |
+
+F3b and F3c share no file except `docs/claude/*`, and neither depends on the other. A tech-lead review follows F3b and F3c, then F3e. U31 runs after the last chunk. The release commit is last. M2b (Kubernetes 1.38) keeps its K1.8 condition.
+
+**Gates, every chunk:** `npm run build`, `npx vitest run`, `node --experimental-strip-types scripts/check-emit.ts`; `ui.md` G1, G2, G4, G5 and G6 clean (`mesh/*.tsx` is in the G5 and G6 lists); no component calls `invoke`.
+**F3b also:** `grep -rnE "crdOrigin|backToMesh|meshFocus|focusKey|MeshKindOrigin|filterSections|MeshOtherPage|data-kind-key" src docs/claude` returns nothing; `grep -n "crdTarget" src/App.tsx` shows only its state, its setters, comments and the `shownCrd` line; `grep -rniw "running\|healthy" src/components/mesh` matches only `MESH_INTRO`.
+**F3d also:** `grep -rnE "acknowledge|onOpenForm|droppedRows|removePaths|getAtPath|\"dropped\"" src` matches only the `"dropped"` fixture in `meshEmit.test.ts`.
+Run the searches above whose pattern holds a quote or `\|` with the Grep tool, not through `rtk grep` (CLAUDE.md, Team protocol).
+**Before the release commit:** `cargo check` and `cargo test --lib` after the version bump; no Rust source changes in K2, so `make live` is not repeated.
+
+**Hard rules:** no `ResourceType` is added, so the per-kind tables, `CLUSTER_SCOPED_KINDS` and `viewHidesNamespacePicker` are untouched. Writes keep `invokeWrite`, the PREVIEW-GATE and `contextLabel` / `contextColor`, because the hosts are the same. No security review: no command, capability, dependency or Secret path changes.
+
+### K2.11 Docs and CHANGELOG
+
+- `ui.md`: **Service mesh (v2.5.0)**: Sidebar, Pages, TopBar, "Origin of the objects list" (replaced by the K2.2 frame rule, the `shownCrd` rule and the pin), K1.5 create polish, Tests. **CRDs page:** the objects-list paragraph (no mesh Back) and the host rule. **RBAC hints:** it asks `delete`, `update`, `create` and `patch`. **Forms:** the pencil uses the `patch` check; a delegate VirtualService and a subset without labels can be saved. New section **Sidebar sections (v2.6.0)**. `ConfirmModal` props: remove `acknowledge`.
+- `resource-types.md`: **Entry** and **Panel host rule** (`shownCrd`, the two new clearing sites, the HTTPRoute tab that uses `selectedResource`); Service mesh kinds (sections only for an installed mesh; Cilium has More kinds).
+- `key-files.md`: the Sidebar, `mesh/` and `YamlSaveGate` rows; a `sidebarSections.ts` row.
+- `writes.md`: the `dropped_paths` section keeps its first paragraph and loses the "unreachable acknowledgement" one (the last sentence, on unknown `metadata.*` fields, stays); "Custom resources" loses the `hasForm` / `onOpenForm` sentence.
+- Main session: `open-items.md` (delete the "Save and drop N fields" row; the service mesh row: the new pages and the folded Sidebar by sight), `CLAUDE.md` (the doc-map row "the custom resource list's origin and Back" becomes "the kind tabs and the objects list in the page"; the v2.6.0 Testing lines), `README.md:99`.
+
+CHANGELOG `[Unreleased]`:
+- Added: "**Foldable sidebar sections.** Click a section's heading to fold it; a folded section shows how many items it holds and still shows the page you are on. **Collapse all** and **Expand all** are at the top. Garita remembers the folded sections on this computer."
+- Added: "**New mesh route…** on a mesh page opens New HTTPRoute with **Service (mesh)** chosen. HTTPRoute backends show their share of the traffic next to the weight."
+- Changed: "**The service mesh pages show their resources in place.** Istio, Linkerd, Cilium and Other meshes now work like the Pods page: a summary on top, a tab per kind, the objects of that kind in a table, and the details at the right when you click a row. They follow the namespace picker. Picking a kind no longer opens the CRDs page's list. Mesh routes are a tab too, and Cilium's other kinds are listed."
+- Changed: "**The New menu names the kind** on a list with a guided form, and after you create an object with a form the list is filtered to its name."
+- Fixed: nothing for S1, S2 and N1; those forms are new in this version.
+
+### K2.12 UX doc 27 and earlier decisions this voids
+
+- 4.1 (origin, Back, shared breadcrumb), 4.3, 4.4 rules 1 to 4, 6 and 8, 4.5 for the kind pages, 6.2 kind rows and link rows, 6.5 disclosures, finding S2 and the override "Picker hidden on mesh pages". K0.4 first bullet (breadcrumb) is reversed.
+- A.2: "Namespace picker hidden on mesh pages" (now the Overview only), T3-5 (the origin flag is now the page), T3-7 for Cilium ("curated only"). "One home for routes" (brief 2.3) holds for the list itself; the mesh page shows the same view filtered.
+- Section 14: checks 1, 3, 4, 6 and 10 are replaced by K2.13; 2, 5, 7 to 9, 11 to 13 stand; 14 was already void.
+
+### K2.13 Acceptance checklist (U31)
+
+Mesh pages
+1. Click Istio: the Istio row alone is lit, the breadcrumb reads `istio`, the strip, the tabs and the VirtualService table show. Nothing says "custom resources" or "All CRDs".
+2. Click a row: the panel opens at the right with the list still visible. Esc closes the panel, not the page. The YAML tab, the form pencil and delete work from there.
+3. Pick another kind: the panel closes, the search clears, the table starts at the top. Go back: no old panel appears.
+4. New {Kind} in the title row, the TopBar New entry and `⌘N` open the same form. On a kind without a form the TopBar says "New resource…".
+5. Pick Routes, HTTPRoute: only routes with a Service parent, their normal panel and the mesh edit form. Show and New mesh route… on the card stay on the page; after a create the new route is in the table.
+6. Change the namespace: the table follows, the strip does not. A cluster-scoped kind (Cilium, CiliumClusterwideNetworkPolicy) and the Overview show no picker.
+7. Switch the context on a mesh page: the panel, the creator and any delete confirm close; the page shows the new cluster's first kind, or its "not installed" card. Then open Overview, Istio, Overview, Istio, by the Sidebar and by `⌘K`: each opens, one row is lit, and Istio comes back on the tab it was left on.
+8. Refresh and `r`: detection, the strip and the table re-read. With a YAML edit open in the panel, a failed detection does not close it.
+9. From the CRDs page, Instances: the CRDs row is lit, All CRDs goes back, and no mesh frame shows. Then Istio, then CRDs again: no left-over panel or kind.
+10. Other meshes with two found meshes: one tab group each. One found and one failed: the found one works and the failure is a line with Retry.
+11. No access to list a kind: the message is in the table; the other tabs still work.
+12. 1024 x 640 and 1280 x 800, panel open and closed, both themes: the tabs wrap, no label is cut, the table keeps a usable height.
+
+Sidebar
+13. Fold and unfold by mouse, Enter and Space; the state survives a restart. The count equals the rows shown when open.
+14. Fold the section of the open page: its row stays, lit. Open a page of a folded section from `⌘K`: its row appears there.
+15. Collapse all, then Expand all; the label follows. After Collapse all, unfolding one section turns the button back to "Collapse all".
+16. A screen reader says the section name, the count when folded, and expanded or collapsed. The heading passes AA in both themes.
+
+YAML save
+17. Review & save on a ConfigMap and on a custom resource: the diff, "No differences.", a rejected and an unavailable preview behave as before.
+18. No page re-renders without end: open each mesh page and leave it for a minute with the developer tools open (no requests beyond the normal polls, no "Maximum update depth" error).
 
 ---
 
