@@ -127,7 +127,7 @@ function Diagnostics({ onOpenSwitcher }: { onOpenSwitcher: () => void }) {
         <Info size={13} className="shrink-0 mt-0.5" aria-hidden />
         <div className="flex flex-col gap-1">
           <p>Logs stay on this machine. {PRODUCT_NAME} never uploads logs.</p>
-          <p>Tokens and credentials are removed before anything is written, including output from cluster authentication plugins.</p>
+          <p>{PRODUCT_NAME} removes tokens and credentials it recognises before writing, including in output from cluster authentication plugins. Check a log before you share it.</p>
           <p>Write actions are logged by resource name. For Secrets, only key names are logged, never values.</p>
         </div>
       </aside>
