@@ -3,9 +3,13 @@
 // ones included. Discovery proves an API is served, never that a control plane runs, so nothing here says "running".
 
 import type { CRD, HttpRouteInfo, MeshApis, MeshGroup, MeshResource, NamespaceRow, PresenceState } from "../types/k8s";
+import type { MeshKindsPage } from "./resourceQueryKey";
 
 /** The meshes with a curated page. Every other table row is generic and goes on the Other meshes page. */
 export type CuratedMesh = "istio" | "linkerd" | "cilium";
+
+/** The CRD of the Gateway API HTTPRoute: on a mesh page its tab is the Networking HTTPRoutes view with the mesh filter, not a plain objects list. */
+export const GATEWAY_HTTPROUTE_CRD = "httproutes.gateway.networking.k8s.io";
 
 /**
  * The CRD an objects list of a mesh kind reads. `list_mesh_apis` already resolved the version (the preferred one when it
@@ -29,7 +33,7 @@ export function meshCrd(g: MeshGroup, r: MeshResource): CRD {
 // ─── Display labels ──────────────────────────────────────────────────────────
 
 // Istio has its own Gateway and Linkerd its own HTTPRoute. A delete confirm that reads "Delete Gateway foo" is
-// ambiguous, so every place that names a kind (kind row, list title, row trash, panel header, delete confirm) goes
+// ambiguous, so every place that names a kind (kind tab, list title, row trash, panel header, delete confirm) goes
 // through this one helper. Everything else is the kind itself.
 const KIND_LABELS: Record<string, string> = {
   "networking.istio.io/Gateway": "Istio Gateway",
@@ -46,88 +50,59 @@ export function meshKindLabel(group: string, kind: string): string {
 const KIND_NOTES: Record<string, string> = {
   "networking.istio.io/Gateway": "Istio's own Gateway kind. Not the Gateway API Gateways in Networking.",
   "policy.linkerd.io/HTTPRoute": "Linkerd's own route kind. Gateway API HTTPRoutes are listed under Routes.",
+  "gateway.networking.k8s.io/HTTPRoute": "HTTPRoutes with a Service parent, whichever mesh handles them. All HTTPRoutes are in Networking.",
 };
 export function meshKindNote(group: string, kind: string): string | undefined {
   return KIND_NOTES[`${group}/${kind}`];
 }
 
+const LATTICE_NOTE = "Its Gateways and HTTPRoutes are in Networking.";
+
 // ─── Curated kinds ───────────────────────────────────────────────────────────
 
-export interface MeshKindRef {
-  group: string;
-  kind: string;
-  /** A Gateway API route kind that has its own view: the row opens Networking → HTTPRoutes (Mesh routes), not an objects list. */
-  link?: true;
-}
+export interface MeshKindRef { group: string; kind: string }
 export interface MeshKindSection { title: string; kinds: MeshKindRef[] }
-export interface MeshKindTable {
-  sections: MeshKindSection[];
-  /** Kinds the cluster serves from the mesh's own groups but the table does not name go under "More kinds". False: curated only (Cilium). */
-  more: boolean;
-}
 
 const NET = "networking.istio.io";
 const GW = "gateway.networking.k8s.io";
+/** The Gateway API route kinds, from the `gamma` row: they are not in any mesh's own groups. */
+const GATEWAY_ROUTES: MeshKindRef[] = [{ group: GW, kind: "HTTPRoute" }, { group: GW, kind: "GRPCRoute" }];
 
 /**
  * The curated kind lists (A.3, T3-7). Data, not logic: a kind shows only when the cluster serves it, so a wrong or old
  * entry is harmless, and a served kind that is not named here is appended under "More kinds".
  */
-export const MESH_KINDS: Record<CuratedMesh, MeshKindTable> = {
-  istio: {
-    more: true,
-    sections: [
-      { title: "Traffic", kinds: ["VirtualService", "DestinationRule", "Gateway", "ServiceEntry", "Sidecar", "WorkloadEntry", "WorkloadGroup"].map((kind) => ({ group: NET, kind })) },
-      { title: "Security", kinds: ["PeerAuthentication", "AuthorizationPolicy", "RequestAuthentication"].map((kind) => ({ group: "security.istio.io", kind })) },
-      { title: "Telemetry", kinds: [{ group: "telemetry.istio.io", kind: "Telemetry" }] },
-      { title: "Extensions", kinds: [{ group: "extensions.istio.io", kind: "WasmPlugin" }, { group: NET, kind: "EnvoyFilter" }, { group: NET, kind: "ProxyConfig" }] },
-      { title: "Control plane", kinds: ["Istio", "IstioRevision", "IstioRevisionTag", "IstioCNI", "ZTunnel"].map((kind) => ({ group: "sailoperator.io", kind })) },
-    ],
-  },
-  linkerd: {
-    more: true,
-    sections: [
-      { title: "Policy", kinds: ["Server", "ServerAuthorization", "AuthorizationPolicy", "MeshTLSAuthentication", "NetworkAuthentication"].map((kind) => ({ group: "policy.linkerd.io", kind })) },
-      { title: "Routes", kinds: [{ group: GW, kind: "HTTPRoute", link: true }, { group: GW, kind: "GRPCRoute" }, { group: "policy.linkerd.io", kind: "HTTPRoute" }] },
-      { title: "Workloads", kinds: [{ group: "workload.linkerd.io", kind: "ExternalWorkload" }] },
-    ],
-  },
-  cilium: {
-    more: false,
-    sections: [
-      { title: "Envoy config", kinds: ["CiliumEnvoyConfig", "CiliumClusterwideEnvoyConfig"].map((kind) => ({ group: "cilium.io", kind })) },
-      { title: "Policies", kinds: ["CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy"].map((kind) => ({ group: "cilium.io", kind })) },
-      { title: "Mesh routes", kinds: [{ group: GW, kind: "HTTPRoute", link: true }, { group: GW, kind: "GRPCRoute" }] },
-    ],
-  },
+export const MESH_KINDS: Record<CuratedMesh, MeshKindSection[]> = {
+  istio: [
+    { title: "Traffic", kinds: ["VirtualService", "DestinationRule", "Gateway", "ServiceEntry", "Sidecar", "WorkloadEntry", "WorkloadGroup"].map((kind) => ({ group: NET, kind })) },
+    { title: "Routes", kinds: GATEWAY_ROUTES },
+    { title: "Security", kinds: ["PeerAuthentication", "AuthorizationPolicy", "RequestAuthentication"].map((kind) => ({ group: "security.istio.io", kind })) },
+    { title: "Telemetry", kinds: [{ group: "telemetry.istio.io", kind: "Telemetry" }] },
+    { title: "Extensions", kinds: [{ group: "extensions.istio.io", kind: "WasmPlugin" }, { group: NET, kind: "EnvoyFilter" }, { group: NET, kind: "ProxyConfig" }] },
+    { title: "Control plane", kinds: ["Istio", "IstioRevision", "IstioRevisionTag", "IstioCNI", "ZTunnel"].map((kind) => ({ group: "sailoperator.io", kind })) },
+  ],
+  linkerd: [
+    { title: "Policy", kinds: ["Server", "ServerAuthorization", "AuthorizationPolicy", "MeshTLSAuthentication", "NetworkAuthentication"].map((kind) => ({ group: "policy.linkerd.io", kind })) },
+    { title: "Routes", kinds: [...GATEWAY_ROUTES, { group: "policy.linkerd.io", kind: "HTTPRoute" }] },
+    { title: "Workloads", kinds: [{ group: "workload.linkerd.io", kind: "ExternalWorkload" }] },
+  ],
+  cilium: [
+    { title: "Envoy config", kinds: ["CiliumEnvoyConfig", "CiliumClusterwideEnvoyConfig"].map((kind) => ({ group: "cilium.io", kind })) },
+    { title: "Policies", kinds: ["CiliumNetworkPolicy", "CiliumClusterwideNetworkPolicy"].map((kind) => ({ group: "cilium.io", kind })) },
+    { title: "Routes", kinds: GATEWAY_ROUTES },
+  ],
 };
 
 export interface MeshKindRow {
-  /** `group/kind`: unique on a page (Linkerd and Gateway API both have an HTTPRoute). */
-  key: string;
   label: string;
   note: string | undefined;
-  group: string;
-  /** `group/version`, as shown. */
-  groupVersion: string;
-  scope: "Namespaced" | "Cluster";
-  link: boolean;
-  /** What the objects list opens. */
+  /** What the objects list opens. `crd.name` is unique on a page (Linkerd and Gateway API both have an HTTPRoute). */
   crd: CRD;
 }
-export interface MeshSection { title: string; rows: MeshKindRow[] }
+export interface MeshSection { title: string; note?: string; rows: MeshKindRow[] }
 
-function kindRow(g: MeshGroup, r: MeshResource, link: boolean): MeshKindRow {
-  return {
-    key: `${g.group}/${r.kind}`,
-    label: meshKindLabel(g.group, r.kind),
-    note: meshKindNote(g.group, r.kind),
-    group: g.group,
-    groupVersion: `${g.group}/${r.version}`,
-    scope: r.namespaced ? "Namespaced" : "Cluster",
-    link,
-    crd: meshCrd(g, r),
-  };
+function kindRow(g: MeshGroup, r: MeshResource): MeshKindRow {
+  return { label: meshKindLabel(g.group, r.kind), note: meshKindNote(g.group, r.kind), crd: meshCrd(g, r) };
 }
 
 function findResource(groups: readonly MeshGroup[], group: string, kind: string): { g: MeshGroup; r: MeshResource } | null {
@@ -139,57 +114,46 @@ function findResource(groups: readonly MeshGroup[], group: string, kind: string)
   return null;
 }
 
-export const MORE_KINDS_TITLE = "More kinds from these API groups";
+/** The title of the last section of a curated page: the kinds a mesh's own groups serve that the table does not name. */
+export const MORE_KINDS_TITLE = "More kinds";
 
 /**
- * The kind rows of a curated mesh page, in the mesh's own groupings. A curated kind the cluster does not serve has no
- * row (A.2: an unserved curated kind is a guess about the mesh version, and a wrong guess is a dead row). The Gateway API
- * kinds in the Routes groups come from the `gamma` row, since `gateway.networking.k8s.io` is not one of the mesh's own groups.
+ * The kind sections of a mesh page (the tabs). Empty unless the page's mesh is `installed`: a kind behind a "not served"
+ * card would give the page nothing to show. A curated kind the cluster does not serve has no entry (A.2: an unserved
+ * curated kind is a guess about the mesh version, and a wrong guess is a dead tab). The Gateway API kinds in a Routes
+ * section come from the `gamma` row, since `gateway.networking.k8s.io` is not one of the mesh's own groups. Other
+ * meshes: one section per generic mesh the cluster serves, its kinds in API group then kind order.
  */
-export function meshSections(mesh: CuratedMesh, rows: readonly MeshApis[]): MeshSection[] {
-  const own = rows.find((r) => r.mesh === mesh)?.groups ?? [];
+export function meshSections(page: MeshKindsPage, rows: readonly MeshApis[]): MeshSection[] {
+  if (page === "other") {
+    return rows
+      .filter((r) => !r.first_class && r.state === "installed")
+      .map((r) => ({
+        title: r.label,
+        note: r.mesh === "aws-lattice" ? LATTICE_NOTE : undefined,
+        rows: r.groups.flatMap((g) => g.resources.map((x) => kindRow(g, x))),
+      }))
+      .filter((s) => s.rows.length > 0);
+  }
+  const mesh = rows.find((r) => r.mesh === page);
+  if (mesh?.state !== "installed") return [];
+  const own = mesh.groups;
   const pool = [...own, ...(rows.find((r) => r.mesh === "gamma")?.groups ?? [])];
-  const table = MESH_KINDS[mesh];
   const named = new Set<string>();
   const out: MeshSection[] = [];
-  for (const s of table.sections) {
+  for (const s of MESH_KINDS[page]) {
     const rs: MeshKindRow[] = [];
     for (const k of s.kinds) {
       const hit = findResource(pool, k.group, k.kind);
       if (!hit) continue;
       named.add(`${k.group}/${k.kind}`);
-      rs.push(kindRow(hit.g, hit.r, !!k.link));
+      rs.push(kindRow(hit.g, hit.r));
     }
     if (rs.length) out.push({ title: s.title, rows: rs });
   }
-  if (table.more) {
-    const rest = own.flatMap((g) => g.resources.filter((r) => !named.has(`${g.group}/${r.kind}`)).map((r) => kindRow(g, r, false)));
-    if (rest.length) out.push({ title: MORE_KINDS_TITLE, rows: rest });
-  }
+  const rest = own.flatMap((g) => g.resources.filter((r) => !named.has(`${g.group}/${r.kind}`)).map((r) => kindRow(g, r)));
+  if (rest.length) out.push({ title: MORE_KINDS_TITLE, rows: rest });
   return out;
-}
-
-export interface OtherMesh { mesh: string; label: string; groups: MeshGroup[]; rows: MeshKindRow[] }
-
-/** The generic meshes the cluster serves, each with its kinds in API group then kind order (no curated groupings). */
-export function otherMeshes(rows: readonly MeshApis[]): OtherMesh[] {
-  return rows
-    .filter((r) => !r.first_class && r.state === "installed")
-    .map((r) => ({
-      mesh: r.mesh,
-      label: r.label,
-      groups: r.groups,
-      rows: r.groups.flatMap((g) => g.resources.map((x) => kindRow(g, x, false))),
-    }));
-}
-
-/** Filters the kind rows of a page by kind label or API group (the TopBar search on a mesh page). Empty sections drop out. */
-export function filterSections<S extends { rows: { label: string; group: string }[] }>(sections: readonly S[], search: string): S[] {
-  const q = search.trim().toLowerCase();
-  if (!q) return [...sections];
-  return sections
-    .map((s) => ({ ...s, rows: s.rows.filter((r) => r.label.toLowerCase().includes(q) || r.group.toLowerCase().includes(q)) }))
-    .filter((s) => s.rows.length > 0);
 }
 
 // ─── Row words and states ────────────────────────────────────────────────────

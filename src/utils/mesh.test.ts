@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  MESH_KINDS, MORE_KINDS_TITLE, allUnknown, enrollment, genericState, filterRoutes, filterSections, groupSummary, isIngressRoute, isMeshRoute,
-  lookedForLine, markerText, meshCrd, meshKindLabel, meshKindNote, meshRowWord, meshSections, meshSidebarWord, otherMeshes, zeroMeshesFound,
+  GATEWAY_HTTPROUTE_CRD, MESH_KINDS, MORE_KINDS_TITLE, allUnknown, enrollment, genericState, filterRoutes, groupSummary, isIngressRoute, isMeshRoute,
+  lookedForLine, markerText, meshCrd, meshKindLabel, meshKindNote, meshRowWord, meshSections, meshSidebarWord, zeroMeshesFound,
 } from "./mesh";
 import { crdInstancesReason, crdKubectlNoun, crdReadVersion, crdRef } from "./crds";
 import type { MeshApis, MeshGroup, MeshResource, NamespaceRow } from "../types/k8s";
@@ -59,14 +59,17 @@ describe("meshKindLabel", () => {
 });
 
 describe("MESH_KINDS", () => {
-  it("names every curated kind once per group, and only Cilium is curated only", () => {
-    for (const t of Object.values(MESH_KINDS)) {
-      const keys = t.sections.flatMap((s) => s.kinds.map((k) => `${k.group}/${k.kind}`));
+  it("names every curated kind once per page, and gives every curated page a Routes section", () => {
+    for (const sections of Object.values(MESH_KINDS)) {
+      const keys = sections.flatMap((s) => s.kinds.map((k) => `${k.group}/${k.kind}`));
       expect(new Set(keys).size).toBe(keys.length);
+      expect(sections.map((s) => s.title)).toContain("Routes");
     }
-    expect(MESH_KINDS.cilium.more).toBe(false);
-    expect(MESH_KINDS.istio.more).toBe(true);
-    expect(MESH_KINDS.linkerd.more).toBe(true);
+  });
+  it("keeps the Gateway API HTTPRoute CRD name the app compares against", () => {
+    const g = grp("gateway.networking.k8s.io", ["HTTPRoute"]);
+    expect(meshCrd(g, res("HTTPRoute", { plural: "httproutes" })).name).toBe(GATEWAY_HTTPROUTE_CRD);
+    expect(meshKindNote("gateway.networking.k8s.io", "HTTPRoute")).toMatch(/All HTTPRoutes are in Networking/);
   });
 });
 
@@ -78,89 +81,82 @@ describe("meshSections", () => {
       grp("security.istio.io", ["PeerAuthentication"]),
     ],
   });
+  const gamma = row("gamma", { state: "installed", groups: [grp("gateway.networking.k8s.io", ["HTTPRoute", "GRPCRoute", "Gateway"])] });
 
   it("groups served curated kinds in the mesh's order and omits the ones the cluster does not serve", () => {
     const s = meshSections("istio", [istio]);
-    expect(s.map((x) => x.title)).toEqual(["Traffic", "Security", "More kinds from these API groups"]);
+    expect(s.map((x) => x.title)).toEqual(["Traffic", "Security", MORE_KINDS_TITLE]);
     // curated order, not the order discovery sent
     expect(s[0].rows.map((r) => r.label)).toEqual(["VirtualService", "DestinationRule", "Istio Gateway"]);
     expect(s[1].rows.map((r) => r.label)).toEqual(["PeerAuthentication"]);
   });
   it("appends a served kind the table does not name under More kinds, and never a curated one twice", () => {
     const more = meshSections("istio", [istio]).find((x) => x.title === MORE_KINDS_TITLE)!;
-    expect(more.rows.map((r) => r.key)).toEqual(["networking.istio.io/Frobnicator"]);
+    expect(more.rows.map((r) => r.crd.name)).toEqual(["frobnicators.networking.istio.io"]);
   });
-  it("opens each row with the CRD discovery resolved", () => {
+  it("opens each tab with the CRD discovery resolved", () => {
     const vs = meshSections("istio", [istio])[0].rows[0];
     expect(vs.crd.name).toBe("virtualservices.networking.istio.io");
-    expect(vs.groupVersion).toBe("networking.istio.io/v1");
-    expect(vs.scope).toBe("Namespaced");
-    expect(vs.link).toBe(false);
+    expect(vs.crd.read_version).toBe("v1");
     expect(meshSections("istio", [istio])[0].rows[2].note).toMatch(/Not the Gateway API Gateways/);
   });
-  it("returns nothing for a mesh with no served kinds or no row", () => {
+  it("returns nothing unless the page's mesh is installed", () => {
     expect(meshSections("istio", [row("istio")])).toEqual([]);
     expect(meshSections("istio", [])).toEqual([]);
+    expect(meshSections("istio", [{ ...istio, state: "unknown" }])).toEqual([]);
+    // Cilium serves cilium.io kinds without the marker kind: its row is absent, and the page has no tab to point at
+    const cilium = row("cilium", { state: "absent", groups: [grp("cilium.io", ["CiliumNode"], "v2")] });
+    expect(meshSections("cilium", [cilium])).toEqual([]);
+  });
+  it("puts Routes after Traffic on Istio, from the gamma row, and leaves it out without the Gateway API", () => {
+    expect(meshSections("istio", [istio, gamma]).map((x) => x.title)).toEqual(["Traffic", "Routes", "Security", MORE_KINDS_TITLE]);
+    const routes = meshSections("istio", [istio, gamma])[1];
+    expect(routes.rows.map((r) => [r.label, r.crd.name])).toEqual([
+      ["HTTPRoute (Gateway API)", GATEWAY_HTTPROUTE_CRD],
+      ["GRPCRoute", "grpcroutes.gateway.networking.k8s.io"],
+    ]);
+    expect(meshSections("istio", [istio, row("gamma")]).map((x) => x.title)).not.toContain("Routes");
   });
   it("takes the Gateway API route kinds of the Linkerd page from the gamma row and tells the two HTTPRoutes apart", () => {
     const linkerd = row("linkerd", {
       state: "installed",
       groups: [grp("policy.linkerd.io", ["Server", "HTTPRoute"]), grp("linkerd.io", ["ServiceProfile"])],
     });
-    const gamma = row("gamma", { state: "installed", groups: [grp("gateway.networking.k8s.io", ["HTTPRoute", "GRPCRoute", "Gateway"])] });
     const s = meshSections("linkerd", [linkerd, gamma]);
     const routes = s.find((x) => x.title === "Routes")!;
-    expect(routes.rows.map((r) => [r.label, r.link])).toEqual([
-      ["HTTPRoute (Gateway API)", true],
-      ["GRPCRoute", false],
-      ["Linkerd HTTPRoute", false],
+    expect(routes.rows.map((r) => [r.label, r.crd.name])).toEqual([
+      ["HTTPRoute (Gateway API)", GATEWAY_HTTPROUTE_CRD],
+      ["GRPCRoute", "grpcroutes.gateway.networking.k8s.io"],
+      ["Linkerd HTTPRoute", "httproutes.policy.linkerd.io"],
     ]);
     // ServiceProfile is served from a linkerd group but not curated; the Gateway API Gateway is not a Linkerd kind
-    expect(s.find((x) => x.title === MORE_KINDS_TITLE)!.rows.map((r) => r.key)).toEqual(["linkerd.io/ServiceProfile"]);
-    expect(s.flatMap((x) => x.rows).some((r) => r.key === "gateway.networking.k8s.io/Gateway")).toBe(false);
+    expect(s.find((x) => x.title === MORE_KINDS_TITLE)!.rows.map((r) => r.crd.name)).toEqual(["serviceprofiles.linkerd.io"]);
+    expect(s.flatMap((x) => x.rows).some((r) => r.crd.name === "gateways.gateway.networking.k8s.io")).toBe(false);
   });
-  it("leaves the Gateway API route rows out when the Gateway API is not served", () => {
-    const linkerd = row("linkerd", { state: "installed", groups: [grp("policy.linkerd.io", ["Server"])] });
-    const s = meshSections("linkerd", [linkerd, row("gamma")]);
-    expect(s.map((x) => x.title)).toEqual(["Policy"]);
-  });
-  it("shows curated kinds only on the Cilium page", () => {
+  it("lists Cilium's other kinds under More kinds, like the other meshes", () => {
     const cilium = row("cilium", {
       state: "installed",
       groups: [grp("cilium.io", ["CiliumEnvoyConfig", "CiliumNode", "CiliumNetworkPolicy"], "v2")],
     });
-    const s = meshSections("cilium", [cilium]);
-    expect(s.map((x) => x.title)).toEqual(["Envoy config", "Policies"]);
-    expect(s.flatMap((x) => x.rows).some((r) => r.label === "CiliumNode")).toBe(false);
+    const s = meshSections("cilium", [cilium, gamma]);
+    expect(s.map((x) => x.title)).toEqual(["Envoy config", "Policies", "Routes", MORE_KINDS_TITLE]);
+    expect(s[3].rows.map((r) => r.label)).toEqual(["CiliumNode"]);
   });
-});
-
-describe("otherMeshes", () => {
-  it("lists only the generic rows that are served, with their kinds in group then kind order", () => {
+  it("makes one section per found generic mesh on the Other meshes page, with the Lattice note", () => {
     const rows = [
       row("istio", { state: "installed", groups: [grp("networking.istio.io", ["VirtualService"])] }),
-      row("consul", { state: "installed", groups: [grp("consul.hashicorp.com", ["ServiceIntentions", "ProxyDefaults"], "v1alpha1")] }),
+      row("consul", { state: "installed", label: "Consul", groups: [grp("consul.hashicorp.com", ["ServiceIntentions", "ProxyDefaults"], "v1alpha1")] }),
       row("kuma"),
-      row("aws-lattice", { state: "unknown", message: "boom" }),
+      row("aws-lattice", { state: "installed", label: "AWS Lattice", groups: [grp("application-networking.k8s.aws", ["TargetGroupPolicy"], "v1alpha1")] }),
+      row("other-broken", { state: "unknown", message: "boom" }),
     ];
-    const o = otherMeshes(rows);
-    expect(o.map((m) => m.mesh)).toEqual(["consul"]);
-    expect(o[0].rows.map((r) => r.label)).toEqual(["ServiceIntentions", "ProxyDefaults"]);
-  });
-});
-
-describe("filterSections", () => {
-  const sections = [
-    { title: "A", rows: [{ label: "VirtualService", group: "networking.istio.io" }, { label: "PeerAuthentication", group: "security.istio.io" }] },
-    { title: "B", rows: [{ label: "Telemetry", group: "telemetry.istio.io" }] },
-  ];
-  it("matches the kind label or the API group, case-insensitively, and drops empty sections", () => {
-    expect(filterSections(sections, "virtual").map((s) => s.title)).toEqual(["A"]);
-    expect(filterSections(sections, "SECURITY.istio")[0].rows).toHaveLength(1);
-    expect(filterSections(sections, "zzz")).toEqual([]);
-  });
-  it("returns everything for a blank search", () => {
-    expect(filterSections(sections, "  ")).toHaveLength(2);
+    const s = meshSections("other", rows);
+    expect(s.map((x) => x.title)).toEqual(["Consul", "AWS Lattice"]);
+    // group then kind order as the backend sent it, no curated grouping
+    expect(s[0].rows.map((r) => r.label)).toEqual(["ServiceIntentions", "ProxyDefaults"]);
+    expect(s[0].note).toBeUndefined();
+    expect(s[1].note).toBe("Its Gateways and HTTPRoutes are in Networking.");
+    expect(meshSections("other", [row("consul")])).toEqual([]);
   });
 });
 

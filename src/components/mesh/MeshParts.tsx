@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { AlertCircle, ChevronDown, ChevronRight, PackageX, ShieldOff } from "lucide-react";
+import { AlertCircle, ChevronDown, ChevronRight, PackageX } from "lucide-react";
 import type { PresenceState } from "../../types/k8s";
 
 // Pieces the service mesh pages share (v2.5.0, docs/ux/27-service-mesh-nav.md section 5). Presentation only: the
@@ -11,7 +11,6 @@ export const FOCUS = "outline-hidden focus-visible:ring-2 focus-visible:ring-acc
 /** Shown on the Overview and on every mesh page, in every state: discovery proves an API is served, nothing more. */
 export const MESH_INTRO = "Garita reads which APIs this cluster serves. It can't tell whether a mesh control plane is running.";
 
-export const SECTION_LABEL = "text-[10.5px] font-semibold tracking-[0.08em] uppercase text-mute";
 export const CARD = "rounded-lg bg-card/70 ring-1 ring-edge";
 export const BUTTON = `h-8 px-4 rounded-md bg-accent/15 ring-1 ring-accent/30 text-accent text-[12px] hover:bg-accent/25 ${FOCUS}`;
 export const BUTTON_QUIET = `h-8 px-4 rounded-md bg-card/80 ring-1 ring-edge text-mute text-[12px] hover:text-ink ${FOCUS}`;
@@ -26,11 +25,6 @@ export function StatusChip({ state, none = "Not installed" }: { state: PresenceS
     : state === "unknown" ? "bg-warn/10 ring-warn/30 text-ink" : "bg-surface-tint/4 ring-edge text-mute";
   const text = state === "installed" ? "APIs found" : state === "unknown" ? "Unknown" : none;
   return <span className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] mono font-medium ring-1 shrink-0 ${cls}`}>{text}</span>;
-}
-
-/** A served API group and version, as a quiet chip. */
-export function GroupChip({ children }: { children: string }) {
-  return <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] mono bg-surface-tint/4 ring-1 ring-edge text-mute break-all">{children}</span>;
 }
 
 /** A native disclosure button: `aria-expanded`, chevron hidden from assistive tech. The caller renders the region it controls. */
@@ -92,22 +86,6 @@ export function CheckFailed({ title, message, onRetry }: { title: string; messag
 /** The API is not served: what was looked for, and the way to the CRDs page. */
 export function NotInstalled({ title, body, children }: { title: string; body: React.ReactNode; children?: React.ReactNode }) {
   return <StateCard icon={<PackageX size={32} />} title={title} body={body}>{children}</StateCard>;
-}
-
-/** A read the account may not make: no Retry, because a 403 repeats. */
-export function NoAccess({ title, body }: { title: string; body: string }) {
-  return <StateCard icon={<ShieldOff size={32} />} title={title} body={body} />;
-}
-
-/** A card section with a heading, for the Namespaces and Mesh routes cards. */
-export function CardSection({ title, children }: { title: string; children: React.ReactNode }) {
-  const id = useId();
-  return (
-    <section aria-labelledby={id} className={`${CARD} p-3 flex flex-col gap-2`}>
-      <h3 id={id} className={SECTION_LABEL}>{title}</h3>
-      {children}
-    </section>
-  );
 }
 
 /** Open or closed state for a disclosure, with a stable region id. */

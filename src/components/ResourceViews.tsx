@@ -48,7 +48,6 @@ import { argoHealthPill, argoSyncPill, type ArgoPill } from "../utils/argoStatus
 import { chipLabels, deletingFor, isTerminating, namespaceDeleteReason } from "../utils/namespaces";
 import { crDeniedReason, crdInstancesReason, crdReadVersion, loadCrdGrouping, saveCrdGrouping } from "../utils/crds";
 import { filterRoutes, meshKindLabel, type RouteFilter } from "../utils/mesh";
-import { MESH_PAGES, type MeshKindOrigin } from "../utils/resourceQueryKey";
 
 interface ViewProps { context: string; namespace: string; search?: string; selectedKey?: string | null; }
 
@@ -3251,12 +3250,10 @@ const crdInstanceColumns: Column<CRDResource>[] = [
   { id: "age",  header: "Age",       width: 80, sortable: true, sortValue: (r) => parseAge(r.age), cell: (r) => <Dim t={r.age} /> },
 ];
 
-export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, namespace, search, origin = null, onBack, selectedKey, onSelect, onRequestDelete, onCreate }: {
+export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, namespace, search, onBack, selectedKey, onSelect, onRequestDelete, onCreate }: {
   context: string; crd: CRD; namespace: string; search?: string;
-  /** The mesh page this list was opened from (service mesh, v2.5.0): the back button then names that page. Null: the CRDs page. */
-  origin?: MeshKindOrigin | null;
-  /** "All CRDs" (or the origin page): back to where the list was opened from. */
-  onBack: () => void;
+  /** "All CRDs": back to the CRDs page. Absent on a mesh page, which is the list's own frame and has nothing to go back to. */
+  onBack?: () => void;
   /** `${namespace}/${name}` of the object whose panel is open. */
   selectedKey?: string | null;
   /** A row click: open that object's panel. */
@@ -3277,7 +3274,6 @@ export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, nam
   const perm = useCustomResourcePermissions(context, crd, namespace);
   // Istio's Gateway and Linkerd's HTTPRoute must never read as the Gateway API kinds (the delete labels especially).
   const label = meshKindLabel(crd.group, crd.kind);
-  const backLabel = origin ? MESH_PAGES[origin].label : "All CRDs";
   // New {Kind}: disabled, never hidden; the reason is visible text, read-only first, then an explicit RBAC denial.
   const newReason = identity.readOnly
     ? READ_ONLY_REASON_SHORT
@@ -3307,15 +3303,16 @@ export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, nam
       extraLeft={(
         <>
           <span className="mono text-[11px] text-mute truncate">{crd.group}/{crdReadVersion(crd)}</span>
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label={origin ? `Back to ${backLabel}` : undefined}
-            className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-sm text-[10.5px] font-medium ring-1 ring-edge text-mute hover:text-ink hover:bg-surface-tint/4 transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70"
-          >
-            <ArrowLeft size={11} aria-hidden />
-            {backLabel}
-          </button>
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-sm text-[10.5px] font-medium ring-1 ring-edge text-mute hover:text-ink hover:bg-surface-tint/4 transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70"
+            >
+              <ArrowLeft size={11} aria-hidden />
+              All CRDs
+            </button>
+          )}
         </>
       )}
       emptyIcon={<Boxes size={32} />} emptyText={`No ${label} resources found`} />

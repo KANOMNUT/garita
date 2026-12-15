@@ -1,70 +1,52 @@
-import { useId } from "react";
-import { ArrowUpRight, ChevronRight } from "lucide-react";
 import type { CRD } from "../../types/k8s";
-import type { MeshKindRow, MeshSection } from "../../utils/mesh";
-import { CARD, FOCUS, SECTION_LABEL } from "./MeshParts";
+import type { MeshSection } from "../../utils/mesh";
+import { FOCUS } from "./MeshParts";
+
+/** One tab button. The open one is `aria-current` and does nothing on click (the panel tab-strip pattern, not an ARIA tablist). */
+function Tab({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-current={on ? "true" : undefined}
+      onClick={() => { if (!on) onClick(); }}
+      className={`h-7 px-2.5 rounded-md text-[12px] whitespace-nowrap ring-1 ${FOCUS} ${
+        on ? "bg-surface-tint/8 text-ink ring-edge-strong" : "text-mute ring-edge hover:text-ink hover:bg-surface-tint/4"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
 
 /**
- * One kind of a mesh page. A button across the row, so its name is its visible text: the label, the `group/version` the
- * list will read, and the scope. A Gateway API route row is a link to Networking → HTTPRoutes (Mesh routes) instead.
- * There is no disabled state: a kind the cluster does not serve has no row at all (docs/impl/service-mesh-tasks.md A.2).
- * `data-kind-key` is how Back finds the row again.
+ * The kind tabs of a mesh page, in two rows: the sections, then the kinds of the open section. There is no state of its own:
+ * the open section is the one that holds `crd` and the open kind is `crd`. A section button picks its first kind. Both rows
+ * wrap, because Istio can serve about 20 kinds and the list pane is about 490 px wide at 1280 px with the panel open.
+ * The note under them is the open kind's (and the section's, for a mesh that has one).
  */
-function KindRow({ row, onOpenKind, onOpenRoutes }: {
-  row: MeshKindRow;
-  onOpenKind: (crd: CRD) => void;
-  onOpenRoutes: () => void;
-}) {
-  const noteId = useId();
-  return (
-    <li>
-      <button
-        type="button"
-        data-kind-key={row.crd.name}
-        aria-describedby={row.note ? noteId : undefined}
-        onClick={() => (row.link ? onOpenRoutes() : onOpenKind(row.crd))}
-        className={`w-full h-8 px-3 flex items-center gap-3 text-left hover:bg-surface-tint/4 ${FOCUS} focus-visible:ring-inset`}
-      >
-        <span className="text-[12.5px] text-ink shrink-0">{row.label}</span>
-        <span className="mono text-[11px] text-mute truncate flex-1 min-w-0" title={row.groupVersion}>{row.groupVersion}</span>
-        <span className="text-[10.5px] text-mute shrink-0">{row.scope}</span>
-        {row.link ? <ArrowUpRight size={13} aria-hidden className="text-mute shrink-0" /> : <ChevronRight size={13} aria-hidden className="text-mute shrink-0" />}
-        {row.link && <span className="sr-only">, opens HTTPRoutes</span>}
-      </button>
-      {row.note && <p id={noteId} className="px-3 pb-1.5 text-[11px] text-mute">{row.note}</p>}
-    </li>
-  );
-}
-
-function KindSection({ section, onOpenKind, onOpenRoutes }: {
-  section: MeshSection;
-  onOpenKind: (crd: CRD) => void;
-  onOpenRoutes: () => void;
-}) {
-  const id = useId();
-  return (
-    <section aria-labelledby={id} className="flex flex-col gap-1.5">
-      <h3 id={id} className={SECTION_LABEL}>{section.title}</h3>
-      <ul className={`${CARD} overflow-hidden divide-y divide-edge-raw/70`}>
-        {section.rows.map((r) => <KindRow key={r.key} row={r} onOpenKind={onOpenKind} onOpenRoutes={onOpenRoutes} />)}
-      </ul>
-    </section>
-  );
-}
-
-/** The kind sections of a page, or the sentence that nothing matches the TopBar filter. */
-export function KindSections({ sections, search, onOpenKind, onOpenRoutes }: {
+export function MeshKinds({ sections, crd, onPick }: {
   sections: MeshSection[];
-  search: string;
-  onOpenKind: (crd: CRD) => void;
-  onOpenRoutes: () => void;
+  crd: CRD | null;
+  onPick: (crd: CRD) => void;
 }) {
-  if (sections.length === 0) {
-    return search.trim() ? <p className="text-[12px] text-mute px-1">No kinds match "{search}".</p> : null;
-  }
+  const open = sections.find((s) => s.rows.some((r) => r.crd.name === crd?.name));
+  const row = open?.rows.find((r) => r.crd.name === crd?.name);
+  const notes = [open?.note, row?.note].filter((n): n is string => !!n);
   return (
-    <>
-      {sections.map((s) => <KindSection key={s.title} section={s} onOpenKind={onOpenKind} onOpenRoutes={onOpenRoutes} />)}
-    </>
+    <div className="flex flex-col gap-1.5">
+      <div role="group" aria-label="Kind groups" className="flex flex-wrap gap-1">
+        {sections.map((s) => (
+          <Tab key={s.title} on={s === open} onClick={() => onPick(s.rows[0].crd)}>{s.title}</Tab>
+        ))}
+      </div>
+      {open && (
+        <div role="group" aria-label={`${open.title} kinds`} className="flex flex-wrap gap-1">
+          {open.rows.map((r) => (
+            <Tab key={r.crd.name} on={r.crd.name === crd?.name} onClick={() => onPick(r.crd)}>{r.label}</Tab>
+          ))}
+        </div>
+      )}
+      {notes.map((n) => <p key={n} className="text-[11.5px] text-mute">{n}</p>)}
+    </div>
   );
 }

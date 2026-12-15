@@ -1,7 +1,7 @@
 import { Fragment, useMemo } from "react";
 import { ArrowUpRight } from "lucide-react";
 import type { MeshApis, PresenceState } from "../../types/k8s";
-import type { MeshKindOrigin } from "../../utils/resourceQueryKey";
+import type { MeshKindsPage } from "../../utils/resourceQueryKey";
 import { enrollment, genericState, groupSummary, lookedForLine, markerText, zeroMeshesFound } from "../../utils/mesh";
 import { isForbidden } from "../../utils/viewState";
 import { useNamespaceRows } from "../../hooks/useResources";
@@ -12,7 +12,7 @@ interface OverviewRow {
   key: string;
   label: string;
   /** The mesh page this row opens; the Mesh routes row opens Networking → HTTPRoutes instead. */
-  page?: MeshKindOrigin;
+  page?: MeshKindsPage;
   routes?: boolean;
   state: PresenceState;
   none: string;
@@ -88,7 +88,7 @@ export function MeshOverview({ context, rows, search, onOpenPage, onOpenRoutes, 
   context: string;
   rows: MeshApis[];
   search: string;
-  onOpenPage: (page: MeshKindOrigin) => void;
+  onOpenPage: (page: MeshKindsPage) => void;
   onOpenRoutes: () => void;
   onOpenCrds: (search?: string) => void;
 }) {

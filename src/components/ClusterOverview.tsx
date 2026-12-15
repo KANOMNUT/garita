@@ -2,7 +2,7 @@ import { memo } from "react";
 import { Server, Activity } from "lucide-react";
 import type { ClusterInfo } from "../types/k8s";
 
-const MetricCard = memo(function MetricCard({ icon, label, value, unit, sub, accent = "text-ink" }: {
+export const MetricCard = memo(function MetricCard({ icon, label, value, unit, sub, accent = "text-ink" }: {
   icon: React.ReactNode;
   label: string;
   value: string;
