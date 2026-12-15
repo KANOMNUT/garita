@@ -208,9 +208,10 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
 
   // DISABLE-PRECEDENCE: read-only first, then an explicit RBAC denial. The controls stay present and focusable (never hidden);
   // their click bails out. Edit has a third, "capability" reason: no YAML to edit yet, or the load failed.
-  const updateReason = pickDisabledReason({
+  // The form pencil asks `patch`: its save is a PATCH, the YAML save is a PUT.
+  const formReason = pickDisabledReason({
     readOnly: identity.readOnly,
-    rbac: perm.canUpdate ? undefined : crDeniedReason("update", crd.plural, item.namespace),
+    rbac: perm.canPatch ? undefined : crDeniedReason("update", crd.plural, item.namespace),
   });
   const deleteReason = pickDisabledReason({
     readOnly: identity.readOnly,
@@ -285,11 +286,11 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
           {hasForm && (
             <button
               type="button"
-              onClick={() => { if (updateReason) return; setShowEditor(true); }}
+              onClick={() => { if (formReason) return; setShowEditor(true); }}
               aria-label={`Edit ${kindName} ${item.name} with a form`}
               title={`Edit ${kindName} ${item.name} with a form`}
-              {...disabledAttrs(updateReason)}
-              className={`h-7 w-7 -mr-1 rounded-md hover:bg-accent/10 text-mute hover:text-accent flex items-center justify-center transition-colors ${FOCUS_RING} ${updateReason ? "opacity-30 cursor-not-allowed" : ""}`}
+              {...disabledAttrs(formReason)}
+              className={`h-7 w-7 -mr-1 rounded-md hover:bg-accent/10 text-mute hover:text-accent flex items-center justify-center transition-colors ${FOCUS_RING} ${formReason ? "opacity-30 cursor-not-allowed" : ""}`}
             >
               <Pencil size={14} aria-hidden />
             </button>

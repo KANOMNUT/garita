@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { X, Loader2 } from "lucide-react";
 import { useCreateResource, useCustomResourcePermissions } from "../hooks/useResources";
@@ -54,7 +54,8 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
   const isTopmost = useModalLayer(open);
   // The picker's "all" is not a namespace to ask about: the check fails open there, like the list's New button.
   const crPerm = useCustomResourcePermissions(context, crd ?? null, namespace);
-  const createDenied = crd && !crPerm.canCreate ? crDeniedReason("create", crd.plural, crd.scope === "Cluster" || namespace === "all" ? "" : namespace) : undefined;
+  // Only for a guided form: the blank YAML editor can hold any kind in any namespace.
+  const createDenied = crd && MeshForm && !crPerm.canCreate ? crDeniedReason("create", crd.plural, crd.scope === "Cluster" || namespace === "all" ? "" : namespace) : undefined;
 
   // Stable across re-renders — required so each form's own reporting
   // useEffect (registry.ts's frozen contract) can safely list only its own
@@ -64,7 +65,11 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
     setFormValid(valid);
   }, []);
 
+  // The close after a success: cleared on reopen, so it can't close a creator the user just opened again.
+  const closeTimer = useRef<number>();
+
   useEffect(() => {
+    window.clearTimeout(closeTimer.current);
     if (open) {
       setMode(hasForm ? "form" : "yaml");
       setYaml(tpl ? tpl.yaml(effectiveNs) : "");
@@ -129,15 +134,13 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
         });
         const key = resourceType === "ns" ? "namespaces" : RESOURCE_QUERY_KEY[resourceType];
         if (key) qc.invalidateQueries({ queryKey: [key, context] });
-        if (crd) qc.invalidateQueries({ queryKey: ["crd-resources", context] });
         return;
       }
       setStatus({ msg: result, ok: true });
       if (!dryRun) {
         const key = resourceType === "ns" ? "namespaces" : RESOURCE_QUERY_KEY[resourceType];
         if (key) qc.invalidateQueries({ queryKey: [key, context] });
-        if (crd) qc.invalidateQueries({ queryKey: ["crd-resources", context] });
-        setTimeout(() => onClose(), 2000);
+        closeTimer.current = window.setTimeout(() => onClose(), 2000);
       }
     } catch (e) {
       setStatus({ msg: (e as any)?.message ?? String(e), ok: false });

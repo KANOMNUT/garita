@@ -616,14 +616,15 @@ export function useDeleteCustomResource() {
 }
 
 /**
- * RBAC hints for the custom resource writes: `delete` and `update` (a YAML save is a PUT) on the CRD's group and plural.
+ * RBAC hints for the custom resource writes on the CRD's group and plural: `delete`, `update` (a YAML save is a PUT),
+ * `create` and `patch` (the guided edit is a PATCH).
  * usePermissions' rules, which this cannot reuse (it is keyed by ResourceType): "all" namespaces asks nothing, and an
  * error, a missing answer or no CRD allows. Only an explicit `allowed: false` denies. A cluster-scoped CRD asks with
  * namespace "" whatever `namespace` says.
  */
 export function useCustomResourcePermissions(
   context: string, crd: CRD | null, namespace: string,
-): { canDelete: boolean; canUpdate: boolean; canCreate: boolean } {
+): { canDelete: boolean; canUpdate: boolean; canCreate: boolean; canPatch: boolean } {
   const allNamespaces = namespace === "all" && crd?.scope !== "Cluster";
   const ns = !crd || crd.scope === "Cluster" || allNamespaces ? "" : namespace;
   const checks: AccessCheck[] = crd
@@ -631,6 +632,7 @@ export function useCustomResourcePermissions(
         { group: crd.group, resource: crd.plural, verb: "delete", namespace: ns },
         { group: crd.group, resource: crd.plural, verb: "update", namespace: ns },
         { group: crd.group, resource: crd.plural, verb: "create", namespace: ns },
+        { group: crd.group, resource: crd.plural, verb: "patch", namespace: ns },
       ]
     : [];
   const { data, isError } = useQuery<AccessResult[], Error>({
@@ -640,9 +642,10 @@ export function useCustomResourcePermissions(
     staleTime: 5 * 60_000,
     retry: false,
   });
-  if (allNamespaces || !crd || isError || !data) return { canDelete: true, canUpdate: true, canCreate: true };
+  if (allNamespaces || !crd || isError || !data) return { canDelete: true, canUpdate: true, canCreate: true, canPatch: true };
   // `!== false` fails open on a missing or malformed index too.
-  return { canDelete: data[0]?.allowed !== false, canUpdate: data[1]?.allowed !== false, canCreate: data[2]?.allowed !== false };
+  const ok = (i: number) => data[i]?.allowed !== false;
+  return { canDelete: ok(0), canUpdate: ok(1), canCreate: ok(2), canPatch: ok(3) };
 }
 
 export function usePodMetrics(context: string, namespace: string, pod: string, enabled: boolean) {

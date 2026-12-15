@@ -383,8 +383,10 @@ function AppInner() {
       setSelectedCr(null);
       // A delete confirm names a context-bound object: a switch while it is open must not aim it at the new cluster.
       setCrToDelete(null);
-      // A creator opened over the old cluster's list must not create into the new one.
+      // A creator, merge or Helm install opened over the old cluster's list must not write to the new one.
       setCreatorOpen(false);
+      setMergeFromFileOpen(false);
+      setHelmInstallOpen(false);
       setCrdTarget(null);
       setSearch("");
     }
