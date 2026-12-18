@@ -20,7 +20,7 @@ export const answer = (req, rtkOut) => {
 
 // Without rtk on PATH a plain command passes; a prefixed one would not start, so the plain form is named instead.
 export const answerWithoutRtk = (req) => {
-  const command = req.tool_input?.command, plain = typeof command === "string" ? unrtk(command) : command;
+  const command = req.tool_input?.command, plain = typeof command === "string" ? unrtk(command, req.tool_name === "PowerShell") : command;
   return plain === command ? "" : deny(`rtk is not installed here. Run this instead: ${plain}`);
 };
 
@@ -36,6 +36,7 @@ if (process.argv[2] === "--self-test") {
   for (const p of ["linux", "win32"]) eq(run("rtk git status", p), "");
   eq(run("Get-ChildItem src | Select-Object Name", "win32"), ""); // cmdlets start no process
   eq(run("rtk proxy git status", "win32").permissionDecision, "deny");
+  for (const p of ["linux", "win32"]) eq(run("rtk git show HEAD:a > a", p).permissionDecisionReason.endsWith("Run this instead: rtk proxy git show HEAD:a > a"), true);
   eq(answerWithoutRtk({ tool_input: { command: "git status" } }), "");
   eq(answerWithoutRtk({ tool_input: { command: "rtk git status" } }), deny("rtk is not installed here. Run this instead: git status"));
   console.log("codex rtk-hook: ok");
