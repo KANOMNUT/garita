@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-18
+
 ### Added
 
 - **Service mesh Overview detail pane.** Select Istio, Linkerd, Cilium or Other meshes to inspect discovered APIs and resource kinds without leaving the Overview. Open the existing mesh page or kind list from the pane; Mesh routes still opens filtered HTTPRoutes.
@@ -21,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Mesh pages list their resources in place.** Istio, Linkerd, Cilium and Other meshes show a summary, the selected kind's objects and its detail panel on one page. The kinds are grouped under the mesh in the Sidebar, and each group folds. Mesh pages follow the namespace picker.
 - **The New menu names the kind** on a list with a guided form, and after creating an object with a form the list is filtered to its name.
 - **Dropdown menus follow the theme.** Native dropdown lists are dark on the dark theme and light on the light theme.
+- **Deprecated APIs covers Kubernetes up to 1.38.** It now finds `resource.k8s.io/v1beta1` (DeviceClass, ResourceClaim, ResourceClaimTemplate, ResourceSlice), which 1.38 removed; use `resource.k8s.io/v1`.
 
 ### Fixed
 
