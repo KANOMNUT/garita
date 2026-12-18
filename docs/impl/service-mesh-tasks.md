@@ -297,6 +297,7 @@ Built after the K2 freeze. Where this differs from K2.1 to K2.13, this wins.
 4. **Configuration summary in the custom resource panel.** `get_custom_resource` gains `configuration_summary`, built in Rust. This voids "there is no Rust work", "No security review" and "`make live` is not repeated": before the release commit, owed are a security review of `mesh_configuration_summary`, the cargo gates and one `make live` run.
 5. **F3b gate:** `grep -rniw "running\|healthy" src/components/mesh` now matches two lines, `MESH_INTRO` and the pane's sentence that says the same.
 6. **Native `<select>` follows the theme** through a theme-scoped `color-scheme` (2026-12-18). This replaces the v1.4.2 rule that no `color-scheme` is set.
+7. **M2b ran (2026-12-18).** Kubernetes 1.38 went GA on 2026-12-16, so the K1.8 condition was met. `covers_up_to` is `1.38`, with four new entries for `resource.k8s.io/v1beta1`. Evidence: the diff of `api/discovery/aggregated_v2.json` between the tags v1.37.0 and v1.38.0, and the API lifecycle functions in the source; the deprecation guide did not list this removal yet. The `omitPartiallySetCPUMemLimits` finding is in `open-items.md`.
 
 ---
 
