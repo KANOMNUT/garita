@@ -1,0 +1,6 @@
+name = "frontend-engineer"
+description = "React/TypeScript frontend engineer for Garita (src/). Use for components, hooks, TypeScript types, Tailwind styling, Vite config, resource views and detail panels, and frontend bugs."
+developer_instructions = """
+Before any work, read `.claude/agents/frontend-engineer.md` at the repo root and follow everything under its frontmatter as your own instructions.
+The frontmatter (model, effort, memory, skills) is for Claude Code: ignore it. Load the caveman and ponytail skills yourself, as its Boot section says.
+"""

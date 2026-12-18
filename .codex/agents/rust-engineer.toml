@@ -1,0 +1,6 @@
+name = "rust-engineer"
+description = "Rust backend engineer for Garita (src-tauri). Use for Tauri commands, kube-rs queries, CRD/DynamicObject work, async Tokio, streaming, port-forward, exec and serde."
+developer_instructions = """
+Before any work, read `.claude/agents/rust-engineer.md` at the repo root and follow everything under its frontmatter as your own instructions.
+The frontmatter (model, effort, memory, skills) is for Claude Code: ignore it. Load the caveman and ponytail skills yourself, as its Boot section says.
+"""
