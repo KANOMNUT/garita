@@ -150,6 +150,19 @@ pub struct CustomResourceOwner {
     pub controller: bool,
 }
 
+/// Allowlisted, bounded configuration fields for a supported mesh resource. This is not the object's
+/// spec: only the labels and values selected by `mesh_configuration_summary` cross the IPC boundary.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CustomResourceSummaryField {
+    pub label: String,
+    pub values: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct CustomResourceConfigurationSummary {
+    pub fields: Vec<CustomResourceSummaryField>,
+}
+
 /// Display shape of one custom resource object (the panel's Overview and Summary). Built by `cr_detail`.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct CustomResourceDetail {
@@ -180,6 +193,277 @@ pub struct CustomResourceDetail {
     pub owners: Vec<CustomResourceOwner>,
     /// `metadata.finalizers`, in order.
     pub finalizers: Vec<String>,
+    /// Allowlisted configuration for supported mesh kinds and API versions; never the raw spec.
+    #[serde(default)]
+    pub configuration_summary: Option<CustomResourceConfigurationSummary>,
+}
+
+const SUMMARY_ITEM_LIMIT: usize = 8;
+const SUMMARY_TEXT_LIMIT: usize = 160;
+const SUMMARY_ROUTE_SCAN_LIMIT: usize = 64;
+
+fn bounded_summary_text(raw: &str) -> Option<String> {
+    let mut chars = raw.chars().filter(|c| !c.is_control());
+    let mut shown: String = chars.by_ref().take(SUMMARY_TEXT_LIMIT).collect();
+    if shown.trim().is_empty() {
+        return None;
+    }
+    if chars.next().is_some() {
+        shown.push('…');
+    }
+    Some(shown)
+}
+
+fn summary_scalar(value: Option<&serde_json::Value>) -> Option<String> {
+    value.and_then(serde_json::Value::as_str).and_then(bounded_summary_text)
+}
+
+fn summary_field(label: &str, mut values: Vec<String>) -> CustomResourceSummaryField {
+    if values.is_empty() {
+        values.push("Not configured".to_string());
+    }
+    CustomResourceSummaryField { label: label.to_string(), values }
+}
+
+fn summary_string_values(value: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(items) = value.and_then(serde_json::Value::as_array) else {
+        return vec!["Not configured".to_string()];
+    };
+    let mut values: Vec<String> = items
+        .iter()
+        .take(SUMMARY_ITEM_LIMIT)
+        .filter_map(|item| item.as_str().and_then(bounded_summary_text))
+        .collect();
+    if items.len() > SUMMARY_ITEM_LIMIT {
+        values.push(format!("+{} more", items.len() - SUMMARY_ITEM_LIMIT));
+    }
+    if values.is_empty() { vec!["Not configured".to_string()] } else { values }
+}
+
+fn summary_named_values(value: Option<&serde_json::Value>, name_key: &str) -> Vec<String> {
+    let Some(items) = value.and_then(serde_json::Value::as_array) else {
+        return vec!["Not configured".to_string()];
+    };
+    let mut values: Vec<String> = items
+        .iter()
+        .take(SUMMARY_ITEM_LIMIT)
+        .filter_map(|item| summary_scalar(item.get(name_key)))
+        .collect();
+    if items.len() > SUMMARY_ITEM_LIMIT {
+        values.push(format!("+{} more", items.len() - SUMMARY_ITEM_LIMIT));
+    }
+    if values.is_empty() { vec!["Not configured".to_string()] } else { values }
+}
+
+fn summary_labels(value: Option<&serde_json::Value>) -> Vec<String> {
+    let Some(labels) = value.and_then(serde_json::Value::as_object) else {
+        return vec!["Not configured".to_string()];
+    };
+    let mut values = Vec::new();
+    for (key, value) in labels.iter().take(SUMMARY_ITEM_LIMIT) {
+        let Some(key) = bounded_summary_text(key) else { continue };
+        let Some(value) = summary_scalar(Some(value)) else { continue };
+        values.push(format!("{}={}", key, value));
+    }
+    if labels.len() > SUMMARY_ITEM_LIMIT {
+        values.push(format!("+{} more", labels.len() - SUMMARY_ITEM_LIMIT));
+    }
+    if values.is_empty() { vec!["Not configured".to_string()] } else { values }
+}
+
+fn summary_array_len(value: Option<&serde_json::Value>) -> usize {
+    value.and_then(serde_json::Value::as_array).map_or(0, Vec::len)
+}
+
+/// Appends to `output`, which the caller shares between the http, tls and tcp lists.
+fn route_destination_summaries(spec: &serde_json::Value, route_type: &str, output: &mut Vec<String>) {
+    use serde_json::Value;
+    if output.len() > SUMMARY_ITEM_LIMIT {
+        return; // an earlier list already said that destinations are omitted
+    }
+    let Some(routes) = spec.get(route_type).and_then(Value::as_array) else { return };
+    for (route_number, route) in routes.iter().take(SUMMARY_ROUTE_SCAN_LIMIT).enumerate() {
+        let Some(destinations) = route.get("route").and_then(Value::as_array) else { continue };
+        for destination in destinations.iter().take(SUMMARY_ITEM_LIMIT + 1) {
+            let Some(target) = destination.get("destination") else { continue };
+            let Some(host) = summary_scalar(target.get("host")) else { continue };
+            if output.len() >= SUMMARY_ITEM_LIMIT {
+                output.push("Additional destinations omitted".to_string());
+                return;
+            }
+            let subset = summary_scalar(target.get("subset"))
+                .map(|value| format!(" (subset {})", value))
+                .unwrap_or_default();
+            let weight = destination.get("weight").and_then(Value::as_i64)
+                .map(|value| format!("configured weight {}", value))
+                .unwrap_or_else(|| "weight not set".to_string());
+            output.push(format!("{} route {} → {}{} ({})", route_type.to_uppercase(), route_number + 1, host, subset, weight));
+        }
+    }
+    if routes.len() > SUMMARY_ROUTE_SCAN_LIMIT && output.len() < SUMMARY_ITEM_LIMIT {
+        output.push("Additional routes omitted".to_string());
+    }
+}
+
+fn istio_gateway_server_summaries(spec: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    let Some(servers) = spec.get("servers").and_then(Value::as_array) else {
+        return vec!["Not configured".to_string()];
+    };
+    let mut values = Vec::new();
+    for (number, server) in servers.iter().take(SUMMARY_ITEM_LIMIT).enumerate() {
+        let port = server.get("port");
+        let port_name = summary_scalar(port.and_then(|p| p.get("name")));
+        let port_number = port.and_then(|p| p.get("number")).and_then(Value::as_u64).map(|n| n.to_string());
+        let protocol = summary_scalar(port.and_then(|p| p.get("protocol")));
+        let hosts = summary_string_values(server.get("hosts"));
+        let host_text = if hosts.iter().all(|host| host == "Not configured") { String::new() } else { hosts.join(", ") };
+        let port_text = [port_name, port_number, protocol].into_iter().flatten().collect::<Vec<_>>().join(" / ");
+        let detail = [port_text, host_text].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ");
+        values.push(if detail.is_empty() { format!("Server {}", number + 1) } else { format!("Server {}: {}", number + 1, detail) });
+    }
+    if servers.len() > SUMMARY_ITEM_LIMIT { values.push(format!("+{} more", servers.len() - SUMMARY_ITEM_LIMIT)); }
+    if values.is_empty() { vec!["Not configured".to_string()] } else { values }
+}
+
+fn gateway_api_listener_summaries(spec: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    let Some(listeners) = spec.get("listeners").and_then(Value::as_array) else {
+        return vec!["Not configured".to_string()];
+    };
+    let mut values = Vec::new();
+    for (number, listener) in listeners.iter().take(SUMMARY_ITEM_LIMIT).enumerate() {
+        let name = summary_scalar(listener.get("name")).unwrap_or_else(|| format!("Listener {}", number + 1));
+        let protocol = summary_scalar(listener.get("protocol")).unwrap_or_else(|| "protocol not set".to_string());
+        let port = listener.get("port").and_then(Value::as_u64).map(|n| n.to_string()).unwrap_or_else(|| "port not set".to_string());
+        let hostname = summary_scalar(listener.get("hostname")).unwrap_or_else(|| "hostname not set".to_string());
+        values.push(format!("{}: {} / {} · {}", name, port, protocol, hostname));
+    }
+    if listeners.len() > SUMMARY_ITEM_LIMIT { values.push(format!("+{} more", listeners.len() - SUMMARY_ITEM_LIMIT)); }
+    if values.is_empty() { vec!["Not configured".to_string()] } else { values }
+}
+
+/// `[namespace/]Kind/name` per reference: a route's `parentRefs`, an Istio policy's `targetRefs`.
+fn object_ref_summaries(refs: Option<&serde_json::Value>) -> Vec<String> {
+    use serde_json::Value;
+    let Some(refs) = refs.and_then(Value::as_array) else {
+        return vec!["Not configured".to_string()];
+    };
+    let mut values = Vec::new();
+    for parent in refs.iter().take(SUMMARY_ITEM_LIMIT) {
+        let Some(name) = summary_scalar(parent.get("name")) else { continue };
+        let kind = summary_scalar(parent.get("kind")).unwrap_or_else(|| "Gateway".to_string());
+        let namespace = summary_scalar(parent.get("namespace")).map(|ns| format!("{}/", ns)).unwrap_or_default();
+        let section = summary_scalar(parent.get("sectionName")).map(|s| format!(" section {}", s)).unwrap_or_default();
+        let port = parent.get("port").and_then(Value::as_u64).map(|p| format!(" port {}", p)).unwrap_or_default();
+        values.push(format!("{}{}/{}{}{}", namespace, kind, name, section, port));
+    }
+    if refs.len() > SUMMARY_ITEM_LIMIT { values.push(format!("+{} more", refs.len() - SUMMARY_ITEM_LIMIT)); }
+    if values.is_empty() { vec!["Not configured".to_string()] } else { values }
+}
+
+fn gateway_backend_summaries(spec: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    let Some(rules) = spec.get("rules").and_then(Value::as_array) else {
+        return vec!["Not configured".to_string()];
+    };
+    let mut values = Vec::new();
+    for (rule_number, rule) in rules.iter().take(SUMMARY_ROUTE_SCAN_LIMIT).enumerate() {
+        let Some(backends) = rule.get("backendRefs").and_then(Value::as_array) else { continue };
+        for backend in backends.iter().take(SUMMARY_ITEM_LIMIT + 1) {
+            let Some(name) = summary_scalar(backend.get("name")) else { continue };
+            if values.len() >= SUMMARY_ITEM_LIMIT {
+                values.push("Additional backends omitted".to_string());
+                return values;
+            }
+            let kind = summary_scalar(backend.get("kind")).unwrap_or_else(|| "Service".to_string());
+            let namespace = summary_scalar(backend.get("namespace")).map(|ns| format!("{}/", ns)).unwrap_or_default();
+            let weight = backend.get("weight").and_then(Value::as_i64)
+                .map(|n| format!("configured weight {}", n))
+                .unwrap_or_else(|| "weight not set".to_string());
+            values.push(format!("Rule {} → {}{}/{} ({})", rule_number + 1, namespace, kind, name, weight));
+        }
+    }
+    if rules.len() > SUMMARY_ROUTE_SCAN_LIMIT && values.len() < SUMMARY_ITEM_LIMIT { values.push("Additional rules omitted".to_string()); }
+    if values.is_empty() { vec!["Not configured".to_string()] } else { values }
+}
+
+fn mesh_configuration_summary(
+    group: &str,
+    version: &str,
+    kind: &str,
+    spec: &serde_json::Value,
+) -> Option<CustomResourceConfigurationSummary> {
+    use serde_json::Value;
+    let mut fields = Vec::new();
+    match (group, version, kind) {
+        ("networking.istio.io", "v1" | "v1beta1" | "v1alpha3", "VirtualService") => {
+            let http = summary_array_len(spec.get("http"));
+            let tls = summary_array_len(spec.get("tls"));
+            let tcp = summary_array_len(spec.get("tcp"));
+            let total = http.saturating_add(tls).saturating_add(tcp);
+            fields.push(summary_field("Hosts", summary_string_values(spec.get("hosts"))));
+            fields.push(summary_field("Gateways", summary_string_values(spec.get("gateways"))));
+            fields.push(summary_field("Routes", vec![format!("HTTP {} · TLS {} · TCP {} ({} total)", http, tls, tcp, total)]));
+            let mut destinations = Vec::new();
+            for route_type in ["http", "tls", "tcp"] { route_destination_summaries(spec, route_type, &mut destinations); }
+            fields.push(summary_field("Destinations and weights", destinations));
+        }
+        ("networking.istio.io", "v1" | "v1beta1" | "v1alpha3", "DestinationRule") => {
+            fields.push(summary_field("Hosts", summary_scalar(spec.get("host")).into_iter().collect()));
+            fields.push(summary_field("Subsets", summary_named_values(spec.get("subsets"), "name")));
+            let traffic = spec.get("trafficPolicy");
+            let load_balancer = traffic.and_then(|p| p.get("loadBalancer"));
+            let mode = summary_scalar(load_balancer.and_then(|lb| lb.get("simple")))
+                .or_else(|| load_balancer.and_then(|lb| lb.get("consistentHash")).map(|_| "Consistent hash".to_string()))
+                .or_else(|| load_balancer.and_then(|lb| lb.get("localityLbSetting")).map(|_| "Locality settings".to_string()))
+                .unwrap_or_else(|| if load_balancer.is_some() { "Configured".to_string() } else { "Not configured".to_string() });
+            fields.push(summary_field("Load balancer", vec![mode]));
+            let configured: Vec<String> = [
+                ("connectionPool", "Connection pool"),
+                ("loadBalancer", "Load balancer"),
+                ("outlierDetection", "Outlier detection"),
+                ("tls", "TLS"),
+                ("portLevelSettings", "Port-level settings"),
+            ].iter().filter_map(|(key, label)| traffic.and_then(|p| p.get(*key)).filter(|value| !value.is_null()).map(|_| label.to_string())).collect();
+            fields.push(summary_field("Traffic policy fields", configured));
+        }
+        ("networking.istio.io", "v1" | "v1beta1" | "v1alpha3", "Gateway") => {
+            fields.push(summary_field("Selectors", summary_labels(spec.get("selector"))));
+            fields.push(summary_field("Servers", vec![summary_array_len(spec.get("servers")).to_string()]));
+            fields.push(summary_field("Ports, protocols, and hosts", istio_gateway_server_summaries(spec)));
+        }
+        ("gateway.networking.k8s.io", "v1" | "v1beta1" | "v1alpha2", "Gateway") => {
+            fields.push(summary_field("Gateway class", summary_scalar(spec.get("gatewayClassName")).into_iter().collect()));
+            fields.push(summary_field("Listeners", vec![summary_array_len(spec.get("listeners")).to_string()]));
+            fields.push(summary_field("Listener ports, protocols, and hosts", gateway_api_listener_summaries(spec)));
+        }
+        ("gateway.networking.k8s.io", "v1" | "v1beta1" | "v1alpha2", "HTTPRoute") => {
+            fields.push(summary_field("Parent refs", object_ref_summaries(spec.get("parentRefs"))));
+            fields.push(summary_field("Hostnames", summary_string_values(spec.get("hostnames"))));
+            fields.push(summary_field("Rules", vec![summary_array_len(spec.get("rules")).to_string()]));
+            fields.push(summary_field("Backends and weights", gateway_backend_summaries(spec)));
+        }
+        ("security.istio.io", "v1" | "v1beta1" | "v1alpha1", "AuthorizationPolicy") => {
+            fields.push(summary_field("Action", summary_scalar(spec.get("action")).into_iter().collect()));
+            // A policy sets a selector or target references, never both. "Workload selector: Not configured" on a targeted
+            // policy would read as namespace-wide. `targetRef` is the older single form.
+            let single = spec.get("targetRef").filter(|t| t.is_object()).map(|t| Value::Array(vec![t.clone()]));
+            let targets = spec.get("targetRefs").filter(|t| summary_array_len(Some(*t)) > 0).or(single.as_ref());
+            fields.push(match targets {
+                Some(_) => summary_field("Targets", object_ref_summaries(targets)),
+                None => summary_field("Workload selector", summary_labels(spec.get("selector").and_then(|s| s.get("matchLabels")))),
+            });
+            fields.push(summary_field("Rules", vec![summary_array_len(spec.get("rules")).to_string()]));
+        }
+        ("security.istio.io", "v1" | "v1beta1" | "v1alpha1", "PeerAuthentication") => {
+            fields.push(summary_field("Workload selector", summary_labels(spec.get("selector").and_then(|s| s.get("matchLabels")))));
+            fields.push(summary_field("mTLS mode", summary_scalar(spec.get("mtls").and_then(|m| m.get("mode"))).into_iter().collect()));
+            fields.push(summary_field("Port-level mTLS overrides", vec![spec.get("portLevelMtls").and_then(Value::as_object).map_or(0, |ports| ports.len()).to_string()]));
+        }
+        _ => return None,
+    }
+    Some(CustomResourceConfigurationSummary { fields })
 }
 
 /// A CRD's API group: a DNS subdomain of at least two dot-separated DNS-1123 labels ("acme.io"),
@@ -352,6 +636,9 @@ fn cr_detail(obj: &DynamicObject, ar: &ApiResource) -> CustomResourceDetail {
             })
             .collect(),
         finalizers: meta.finalizers.clone().unwrap_or_default(),
+        configuration_summary: obj.data.get("spec").and_then(|spec| {
+            mesh_configuration_summary(&ar.group, &ar.version, &ar.kind, spec)
+        }),
     }
 }
 
@@ -1195,6 +1482,24 @@ mod tests {
     }
 
     #[test]
+    fn cr_detail_includes_the_allowlisted_mesh_configuration_summary() {
+        let ar = api_resource_for("networking.istio.io", "v1", "VirtualService", "virtualservices");
+        let obj = object(json!({
+            "apiVersion": "networking.istio.io/v1",
+            "kind": "VirtualService",
+            "metadata": {"name": "reviews", "namespace": "payments"},
+            "spec": {"hosts": ["reviews.example.test"], "http": [{"route": [
+                {"destination": {"host": "reviews", "subset": "stable"}, "weight": 90}
+            ]}]}
+        }));
+        let detail = cr_detail(&obj, &ar);
+        let summary = detail.configuration_summary.expect("mesh summary");
+        assert_eq!(summary_values(&summary, "Hosts"), ["reviews.example.test"]);
+        assert_eq!(summary_values(&summary, "Routes"), ["HTTP 1 · TLS 0 · TCP 0 (1 total)"]);
+        assert!(summary_values(&summary, "Destinations and weights").iter().any(|value| value.contains("configured weight 90")));
+    }
+
+    #[test]
     fn cr_detail_serialises_exactly_the_documented_keys() {
         let d = cr_detail(&object(json!({"metadata": {"name": "w1"}})), &widget_ar());
         let value = serde_json::to_value(&d).expect("json");
@@ -1203,13 +1508,162 @@ mod tests {
         let mut want = vec![
             "name", "namespace", "api_version", "kind", "age", "created", "deletion_timestamp",
             "generation", "observed_generation", "phase", "conditions", "labels", "annotations",
-            "owners", "finalizers",
+            "owners", "finalizers", "configuration_summary",
         ];
         want.sort_unstable();
         assert_eq!(keys, want);
         let owner = serde_json::to_value(CustomResourceOwner { kind: "K".into(), name: "n".into(), controller: true })
             .expect("json");
         assert_eq!(owner, json!({"kind": "K", "name": "n", "controller": true}));
+    }
+
+    fn summary_values<'a>(summary: &'a CustomResourceConfigurationSummary, label: &str) -> Vec<&'a str> {
+        summary.fields.iter().find(|field| field.label == label)
+            .map(|field| field.values.iter().map(String::as_str).collect())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn mesh_summary_virtual_service_shows_hosts_gateways_routes_and_configured_weights() {
+        let spec = json!({
+            "hosts": ["garita-detail-preview.mesh-uat.svc.cluster.local"],
+            "gateways": ["mesh"],
+            "http": [{"route": [
+                {"destination": {"host": "garita-detail-preview.mesh-uat.svc.cluster.local", "subset": "stable"}, "weight": 80},
+                {"destination": {"host": "garita-detail-preview.mesh-uat.svc.cluster.local", "subset": "canary"}, "weight": 20}
+            ]}],
+            "privateKey": "do-not-export"
+        });
+        let summary = mesh_configuration_summary("networking.istio.io", "v1", "VirtualService", &spec).expect("known mesh kind");
+        assert_eq!(summary_values(&summary, "Hosts"), ["garita-detail-preview.mesh-uat.svc.cluster.local"]);
+        assert_eq!(summary_values(&summary, "Gateways"), ["mesh"]);
+        assert_eq!(summary_values(&summary, "Routes"), ["HTTP 1 · TLS 0 · TCP 0 (1 total)"]);
+        assert_eq!(summary_values(&summary, "Destinations and weights"), [
+            "HTTP route 1 → garita-detail-preview.mesh-uat.svc.cluster.local (subset stable) (configured weight 80)",
+            "HTTP route 1 → garita-detail-preview.mesh-uat.svc.cluster.local (subset canary) (configured weight 20)",
+        ]);
+        let rendered = serde_json::to_string(&summary).expect("summary JSON");
+        assert!(!rendered.contains("do-not-export"));
+        assert!(!rendered.contains("privateKey"));
+    }
+
+    #[test]
+    fn mesh_summary_destination_rule_shows_hosts_subsets_and_policy_fields() {
+        let spec = json!({
+            "host": "garita-detail-preview.mesh-uat.svc.cluster.local",
+            "subsets": [{"name": "stable"}, {"name": "canary"}],
+            "trafficPolicy": {
+                "loadBalancer": {"simple": "ROUND_ROBIN"}
+            }
+        });
+        let summary = mesh_configuration_summary("networking.istio.io", "v1", "DestinationRule", &spec).expect("known mesh kind");
+        assert_eq!(summary_values(&summary, "Hosts"), ["garita-detail-preview.mesh-uat.svc.cluster.local"]);
+        assert_eq!(summary_values(&summary, "Subsets"), ["stable", "canary"]);
+        assert_eq!(summary_values(&summary, "Load balancer"), ["ROUND_ROBIN"]);
+        assert_eq!(summary_values(&summary, "Traffic policy fields"), ["Load balancer"]);
+    }
+
+    #[test]
+    fn mesh_summary_istio_gateway_shows_selectors_and_server_ports_protocols_and_hosts() {
+        let spec = json!({
+            "selector": {"app.kubernetes.io/name": "garita-detail-gateway-preview"},
+            "servers": [{
+                "port": {"number": 18080, "name": "http-preview", "protocol": "HTTP"},
+                "hosts": ["preview.mesh-uat.example.test"]
+            }]
+        });
+        let summary = mesh_configuration_summary("networking.istio.io", "v1", "Gateway", &spec).expect("known mesh kind");
+        assert_eq!(summary_values(&summary, "Selectors"), ["app.kubernetes.io/name=garita-detail-gateway-preview"]);
+        assert_eq!(summary_values(&summary, "Servers"), ["1"]);
+        assert_eq!(summary_values(&summary, "Ports, protocols, and hosts"), [
+            "Server 1: http-preview / 18080 / HTTP · preview.mesh-uat.example.test",
+        ]);
+    }
+
+    #[test]
+    fn mesh_summary_gateway_api_gateway_shows_class_and_listener_configuration() {
+        let spec = json!({
+            "gatewayClassName": "istio",
+            "listeners": [{"name": "https", "port": 443, "protocol": "HTTPS", "hostname": "*.example.test"}]
+        });
+        let summary = mesh_configuration_summary("gateway.networking.k8s.io", "v1", "Gateway", &spec)
+            .expect("known mesh kind");
+        assert_eq!(summary_values(&summary, "Gateway class"), ["istio"]);
+        assert_eq!(summary_values(&summary, "Listeners"), ["1"]);
+        assert_eq!(summary_values(&summary, "Listener ports, protocols, and hosts"), [
+            "https: 443 / HTTPS · *.example.test",
+        ]);
+    }
+
+    #[test]
+    fn mesh_summary_gateway_api_http_route_shows_parents_hosts_rules_backends_and_weights() {
+        let spec = json!({
+            "parentRefs": [{"group": "", "kind": "Service", "name": "garita-detail-preview", "port": 8080}],
+            "hostnames": ["route-preview.mesh-uat.example.test"],
+            "rules": [{"backendRefs": [{"name": "reviews", "port": 9080, "weight": 1}]}]
+        });
+        let summary = mesh_configuration_summary("gateway.networking.k8s.io", "v1", "HTTPRoute", &spec).expect("known mesh kind");
+        assert_eq!(summary_values(&summary, "Parent refs"), ["Service/garita-detail-preview port 8080"]);
+        assert_eq!(summary_values(&summary, "Hostnames"), ["route-preview.mesh-uat.example.test"]);
+        assert_eq!(summary_values(&summary, "Rules"), ["1"]);
+        assert_eq!(summary_values(&summary, "Backends and weights"), ["Rule 1 → Service/reviews (configured weight 1)"]);
+    }
+
+    #[test]
+    fn mesh_summary_istio_policies_show_configuration_without_evaluating_effective_policy() {
+        let auth = json!({
+            "action": "DENY",
+            "selector": {"matchLabels": {"app": "payments"}},
+            "rules": [{"to": [{"operation": {"methods": ["POST"]}}]}]
+        });
+        let auth_summary = mesh_configuration_summary("security.istio.io", "v1", "AuthorizationPolicy", &auth).expect("known mesh kind");
+        assert_eq!(summary_values(&auth_summary, "Action"), ["DENY"]);
+        assert_eq!(summary_values(&auth_summary, "Workload selector"), ["app=payments"]);
+        assert_eq!(summary_values(&auth_summary, "Rules"), ["1"]);
+
+        let peer = json!({
+            "selector": {"matchLabels": {"app": "payments"}},
+            "mtls": {"mode": "STRICT"},
+            "portLevelMtls": {"8080": {"mode": "PERMISSIVE"}}
+        });
+        let peer_summary = mesh_configuration_summary("security.istio.io", "v1", "PeerAuthentication", &peer).expect("known mesh kind");
+        assert_eq!(summary_values(&peer_summary, "Workload selector"), ["app=payments"]);
+        assert_eq!(summary_values(&peer_summary, "mTLS mode"), ["STRICT"]);
+        assert_eq!(summary_values(&peer_summary, "Port-level mTLS overrides"), ["1"]);
+    }
+
+    #[test]
+    fn mesh_summary_says_once_that_destinations_are_omitted() {
+        let routes = |count: usize| {
+            let route: Vec<_> = (0..count).map(|i| json!({"destination": {"host": format!("h{}", i)}})).collect();
+            json!([{ "route": route }])
+        };
+        let spec = json!({"http": routes(9), "tls": routes(1), "tcp": routes(1)});
+        let summary = mesh_configuration_summary("networking.istio.io", "v1", "VirtualService", &spec).expect("known mesh kind");
+        let values = summary_values(&summary, "Destinations and weights");
+        assert_eq!(values.len(), SUMMARY_ITEM_LIMIT + 1);
+        assert_eq!(values.iter().filter(|v| **v == "Additional destinations omitted").count(), 1);
+    }
+
+    #[test]
+    fn mesh_summary_targeted_authorization_policy_shows_targets_not_an_empty_selector() {
+        let target = json!({"group": "", "kind": "Service", "name": "payments"});
+        for spec in [json!({"targetRefs": [target.clone()]}), json!({"targetRefs": [], "targetRef": target.clone()})] {
+            let summary = mesh_configuration_summary("security.istio.io", "v1", "AuthorizationPolicy", &spec).expect("known mesh kind");
+            assert_eq!(summary_values(&summary, "Targets"), ["Service/payments"]);
+            assert!(summary_values(&summary, "Workload selector").is_empty());
+        }
+        let untargeted = mesh_configuration_summary("security.istio.io", "v1", "AuthorizationPolicy", &json!({"targetRefs": []})).expect("known mesh kind");
+        assert_eq!(summary_values(&untargeted, "Workload selector"), ["Not configured"]);
+        assert!(summary_values(&untargeted, "Targets").is_empty());
+    }
+
+    #[test]
+    fn mesh_summary_uses_only_supported_group_kind_and_version_shapes() {
+        let spec = json!({"hosts": ["example.test"]});
+        assert!(mesh_configuration_summary("other.example.io", "v1", "VirtualService", &spec).is_none());
+        assert!(mesh_configuration_summary("networking.istio.io", "v9", "VirtualService", &spec).is_none());
+        assert!(mesh_configuration_summary("networking.istio.io", "v1", "UnknownMeshKind", &spec).is_none());
     }
 
     // ---- cr_journal_kind ---------------------------------------------------
