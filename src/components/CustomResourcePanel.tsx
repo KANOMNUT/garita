@@ -79,11 +79,17 @@ function Overview({ crd, detail }: { crd: CRD; detail: CustomResourceDetail }) {
       <KV k="Finalizers" wrap v={detail.finalizers.length > 0 ? detail.finalizers.join(", ") : "None"} />
       {detail.deletion_timestamp && <KV k="Deletion requested" v={detail.deletion_timestamp} />}
       {summary && summary.fields.length > 0 && (
-        <section className="mt-3 border-t border-edge pt-3" aria-label="Configuration summary">
+        <section className="mt-3 border-t border-edge pt-3" aria-label="Configuration">
           <h4 className="text-[11px] uppercase tracking-wider text-mute mb-1">Configuration</h4>
           <p className="text-[10.5px] text-mute mb-2">Saved settings only; this does not show live traffic or effective policy.</p>
           {summary.fields.map((field) => (
-            <KV key={field.label} k={field.label} wrap v={field.values.join(", ")} />
+            // Not KV: one line per value, broken between words, so a weight of 80 never reads as 8 at a line end.
+            <div key={field.label} className="flex items-start gap-3 py-1.5 border-b border-edge-raw/60 last:border-b-0">
+              <span className="text-[11px] text-mute w-[110px] shrink-0">{field.label}</span>
+              <ul className="mono min-w-0 space-y-0.5 text-[12px] text-ink break-words">
+                {field.values.map((value, i) => <li key={i}>{value}</li>)}
+              </ul>
+            </div>
           ))}
         </section>
       )}

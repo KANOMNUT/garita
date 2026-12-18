@@ -107,7 +107,9 @@ export function MeshOverview({ context, rows, search, onOpenRoutes, onOpenCrds, 
   const shown = q ? list.filter((r) => `${r.label} ${r.text}`.toLowerCase().includes(q)) : list;
   const installed = rows.filter((r) => ["istio", "linkerd", "cilium"].includes(r.mesh) && r.state === "installed").length;
   const apiGroups = new Set(rows.filter((r) => r.state === "installed").flatMap((r) => r.groups.map((g) => g.group))).size;
-  const enrolledCount = enrolled ? enrolled.istio.enrolled + enrolled.linkerd.enrolled : null;
+  // Only meshes that are found, like the table: labels left over from a removed mesh enroll nothing.
+  const found = (mesh: "istio" | "linkerd") => rows.some((r) => r.mesh === mesh && r.state === "installed");
+  const enrolledCount = enrolled ? (["istio", "linkerd"] as const).reduce((n, m) => n + (found(m) ? enrolled[m].enrolled : 0), 0) : null;
 
   const nsCell = (r: Omit<OverviewRow, "namespaces">): React.ReactNode => {
     if (r.state !== "installed") return <span className="text-mute">-</span>;
@@ -191,7 +193,6 @@ export function MeshOverview({ context, rows, search, onOpenRoutes, onOpenCrds, 
                           onSelectMesh(r.page!, event.currentTarget);
                         }}
                         aria-label={r.routes ? "Mesh routes: open HTTPRoutes filtered to mesh routes" : `Details for ${r.label}`}
-                        aria-expanded={r.routes ? undefined : selected}
                         aria-controls={r.routes ? undefined : "mesh-overview-detail"}
                         aria-current={selected ? "true" : undefined}
                         className={`group flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-[12.5px] ${selected ? "bg-accent/12 text-ink ring-1 ring-accent/30" : "text-accent hover:bg-accent/8 hover:text-ink"} ${FOCUS}`}

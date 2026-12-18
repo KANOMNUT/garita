@@ -699,10 +699,14 @@ function AppInner() {
           // must not close the detail panel behind it. Overlays above are exempt:
           // the switcher/palette close from their own inputs.
           if (isEditableTarget(e.target)) return;
+          // The panels below belong to the resources view. Behind another view they are hidden but mounted, and may hold unsaved YAML.
+          if (mainView !== "resources") {
+            if (selectedOverviewMesh) closeOverviewMeshDetail();
+            return;
+          }
           setSelectedPod(null);
           setSelectedResource(null);
           setSelectedCr(null);
-          if (selectedOverviewMesh) closeOverviewMeshDetail();
         }
       }
       // Single-letter shortcuts ignore anything the user types into (input,
@@ -716,7 +720,7 @@ function AppInner() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [handleRefresh, openCreator, overlayOpen, selectedOverviewMesh, closeOverviewMeshDetail]);
+  }, [handleRefresh, openCreator, overlayOpen, mainView, selectedOverviewMesh, closeOverviewMeshDetail]);
 
   const isPodView = activeResource === "pods";
   const panelResource = useMemo<SelectedResource | null>(() => {

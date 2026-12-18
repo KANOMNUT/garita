@@ -133,4 +133,4 @@ Read-only hints: every label says "possibly", and the page says what the check c
   - There is **no No-access state**: a view-only account is denied Helm Secrets and some kinds yet still reads others.
   - The skip word comes from the reason as is first, then from the text after a `<ns>/<release>:` or `<plural>.<group>:` prefix.
 - Skipped ids (`DeprecationSource`): `helm-releases`, `last-applied`. On demand: `staleTime` 5 min, no interval.
-- The table (43 entries) was reviewed at the v1.4.1 release check (B-24, no wrong row found). It has not been compared line by line with the published deprecation guide; see `open-items.md`.
+- The table was reviewed at the v1.4.1 release check (B-24, no wrong row found). The 1.38 rows (v2.6.0) come from the Kubernetes source (`service-mesh-tasks.md` K2.14). The older rows have not been compared line by line with the published deprecation guide; see `open-items.md`.

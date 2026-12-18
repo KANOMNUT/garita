@@ -162,7 +162,9 @@ export function Sidebar({
         </button>
         <div id={controlId} className="flex flex-col">
           {visibleRows.map((row) => (
-            <NavItem key={row.crd.name} icon={<span className="block size-1.5 rounded-full bg-current" />} label={row.label} active={row.crd.name === shownCrd?.name} onClick={() => onPickMeshKind?.(row.crd)} />
+            <NavItem key={row.crd.name} icon={<span className="block size-1.5 rounded-full bg-current" />} label={row.label} active={row.crd.name === shownCrd?.name}
+              // Picking a kind closes the panel: the shown kind does nothing, or a second click would drop unsaved YAML.
+              onClick={() => { if (row.crd.name !== shownCrd?.name) onPickMeshKind?.(row.crd); }} />
           ))}
         </div>
       </div>

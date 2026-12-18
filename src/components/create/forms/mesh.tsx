@@ -410,13 +410,13 @@ export function VirtualServiceFields(p: {
                         <SelectField label="Host" value={d.host} onChange={(v) => updateDest(ri, di, { host: v })} options={p.services} allowCustom error={err.host} />
                       </div>
                       <div className="w-24">
-                        <TextField label="Subset" value={d.subset} onChange={(v) => updateDest(ri, di, { subset: v })} placeholder="(optional)" mono />
+                        <TextField label="Subset" value={d.subset} onChange={(v) => updateDest(ri, di, { subset: v })} placeholder="optional" mono />
                       </div>
                       <div className="w-20">
-                        <NumberField label="Port" value={d.port} onChange={(v) => updateDest(ri, di, { port: v })} placeholder="(optional)" error={err.port} />
+                        <NumberField label="Port" value={d.port} onChange={(v) => updateDest(ri, di, { port: v })} placeholder="optional" error={err.port} />
                       </div>
                       <div className="w-20">
-                        <NumberField label="Weight" value={d.weight} onChange={(v) => updateDest(ri, di, { weight: v })} placeholder="(optional)" error={err.weight} />
+                        <NumberField label="Weight" value={d.weight} onChange={(v) => updateDest(ri, di, { weight: v })} placeholder="optional" error={err.weight} />
                       </div>
                       <RemoveButton onClick={() => update(ri, { destinations: r.destinations.filter((_, idx) => idx !== di) })} title="Remove destination" />
                     </div>

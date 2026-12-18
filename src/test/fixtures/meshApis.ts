@@ -100,7 +100,7 @@ export const MOCK_MESH_RESOURCE_DETAILS: Record<string, CustomResourceDetail> = 
         { label: "Hosts", values: ["reviews.example.test"] },
         { label: "Gateways", values: ["mesh-uat/public"] },
         { label: "Routes", values: ["HTTP 1 · TLS 0 · TCP 0 (1 total)"] },
-        { label: "Destinations and weights", values: ["HTTP route 1 → reviews.payments.svc.cluster.local (subset stable) (configured weight 80)"] },
+        { label: "Destinations and weights", values: ["HTTP route 1 → reviews.payments.svc.cluster.local (subset stable, configured weight 80)"] },
       ],
     },
   },
