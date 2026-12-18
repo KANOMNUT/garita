@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  base64ByteLength, capRows, changeCountText, COMPARE_IGNORED, diffObjects, droppedRows, getAtPath,
-  helmValuesDiff, insideArray, K8S_IGNORED, MASK_TEXT, parentPath, removePaths, yamlSaveDiff,
+  base64ByteLength, capRows, changeCountText, COMPARE_IGNORED, diffObjects,
+  helmValuesDiff, insideArray, K8S_IGNORED, MASK_TEXT, parentPath, yamlSaveDiff,
   type DiffRow,
 } from "./diffRows";
 
@@ -165,7 +165,7 @@ describe("insideArray (D3-1)", () => {
   });
 });
 
-describe("dropped by schema (#10)", () => {
+describe("YAML save diff", () => {
   const live = {
     metadata: { name: "x", resourceVersion: "1" },
     spec: {
@@ -174,52 +174,29 @@ describe("dropped by schema (#10)", () => {
     },
     status: { ready: 3 },
   };
-  const dropped = ["spec.template.spec.containers[0].resources.claims", "spec.template.spec.hostUsers"];
-
-  it("getAtPath and removePaths resolve dotted and indexed paths", () => {
-    expect(getAtPath(live, "spec.template.spec.containers[0].image")).toBe("v1");
-    const stripped = removePaths(live, dropped);
-    expect(getAtPath(stripped, "spec.template.spec.hostUsers")).toBeUndefined();
-    expect(getAtPath(stripped, "spec.template.spec.containers[0].resources.claims")).toBeUndefined();
-    expect(getAtPath(live, "spec.template.spec.hostUsers")).toBe(false);
-  });
-
-  it("removePaths removes array elements without disturbing the others", () => {
-    const o = { ports: [{ p: 1 }, { p: 2 }, { p: 3 }] };
-    expect(removePaths(o, ["ports[0]", "ports[2]"])).toEqual({ ports: [{ p: 2 }] });
-  });
-
-  it("removePaths prefers the longest key when a key contains dots", () => {
-    const o = { metadata: { annotations: { "a.b/c": "1", a: "2" } } };
-    expect(removePaths(o, ["metadata.annotations.a.b/c"])).toEqual({ metadata: { annotations: { a: "2" } } });
-  });
-
-  it("yamlSaveDiff leaves only real changes plus the dropped list", () => {
-    // The typed result has lost the two unknown fields and the user changed replicas 3 -> 5.
+  it("shows server replacement changes", () => {
     const result = {
       metadata: { name: "x", resourceVersion: "2" },
       spec: { replicas: 5, template: { spec: { containers: [{ name: "api", image: "v1", resources: {} }] } } },
       status: { ready: 3 },
     };
-    const diff = yamlSaveDiff(live, result, dropped);
-    const changed = diff.result.rows.filter((r) => r.state !== "unchanged");
-    expect(changed.map((r) => `${r.path}:${r.state}`)).toEqual(["spec.replicas:changed"]);
-    expect(diff.dropped.map((r) => r.path)).toEqual(dropped);
-    expect(diff.dropped.every((r) => r.state === "dropped")).toBe(true);
-    expect(diff.dropped[1].from).toBe("false");
+    const diff = yamlSaveDiff(live, result);
+    const changed = diff.rows.filter((r) => r.state !== "unchanged");
+    expect(changed.map((r) => `${r.path}:${r.state}`)).toEqual([
+      "spec.replicas:changed",
+      "spec.template.spec.containers:replaced",
+      "spec.template.spec.hostUsers:removed",
+    ]);
   });
 
-  it("with nothing dropped, an identical object has no differences", () => {
-    const diff = yamlSaveDiff(live, { ...live, metadata: { name: "x", resourceVersion: "9" } }, []);
-    expect(diff.result.changed).toBe(0);
-    expect(changeCountText(diff.result.changed)).toBe("No differences");
+  it("an identical object has no differences", () => {
+    const diff = yamlSaveDiff(live, { ...live, metadata: { name: "x", resourceVersion: "9" } });
+    expect(diff.changed).toBe(0);
+    expect(changeCountText(diff.changed)).toBe("No differences");
     expect(changeCountText(1)).toBe("1 change");
     expect(changeCountText(4)).toBe("4 changes");
   });
 
-  it("droppedRows describes the live value", () => {
-    expect(droppedRows({ a: { b: 1 } }, ["a.b"])[0]).toEqual({ path: "a.b", state: "dropped", from: "1", to: null });
-  });
 });
 
 describe("parentPath", () => {

@@ -1,10 +1,11 @@
 import { Fragment, useMemo } from "react";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowUpRight, Boxes, ChevronRight, Layers, Network, Server } from "lucide-react";
 import type { MeshApis, PresenceState } from "../../types/k8s";
 import type { MeshKindsPage } from "../../utils/resourceQueryKey";
 import { enrollment, genericState, groupSummary, lookedForLine, markerText, zeroMeshesFound } from "../../utils/mesh";
 import { isForbidden } from "../../utils/viewState";
 import { useNamespaceRows } from "../../hooks/useResources";
+import { MetricCard } from "../ClusterOverview";
 import { BUTTON, CARD, Disclosure, FOCUS, StatusChip, Verbatim, useDisclosure } from "./MeshParts";
 import { routeCountError, useMeshRouteCount } from "./MeshRoutesCard";
 
@@ -84,13 +85,14 @@ function overviewRows(rows: MeshApis[]): Omit<OverviewRow, "namespaces">[] {
  * and the namespaces enrolled. Reads the one detection query's rows, the one namespaces query and the HTTPRoutes list;
  * it never claims a mesh is up (the intro says so).
  */
-export function MeshOverview({ context, rows, search, onOpenPage, onOpenRoutes, onOpenCrds }: {
+export function MeshOverview({ context, rows, search, onOpenRoutes, onOpenCrds, selectedMesh, onSelectMesh }: {
   context: string;
   rows: MeshApis[];
   search: string;
-  onOpenPage: (page: MeshKindsPage) => void;
   onOpenRoutes: () => void;
   onOpenCrds: (search?: string) => void;
+  selectedMesh: MeshKindsPage | null;
+  onSelectMesh: (page: MeshKindsPage, opener: HTMLButtonElement) => void;
 }) {
   const looks = useDisclosure();
   const ns = useNamespaceRows(context);
@@ -103,6 +105,9 @@ export function MeshOverview({ context, rows, search, onOpenPage, onOpenRoutes, 
   const list = useMemo(() => overviewRows(rows), [rows]);
   const q = search.trim().toLowerCase();
   const shown = q ? list.filter((r) => `${r.label} ${r.text}`.toLowerCase().includes(q)) : list;
+  const installed = rows.filter((r) => ["istio", "linkerd", "cilium"].includes(r.mesh) && r.state === "installed").length;
+  const apiGroups = new Set(rows.filter((r) => r.state === "installed").flatMap((r) => r.groups.map((g) => g.group))).size;
+  const enrolledCount = enrolled ? enrolled.istio.enrolled + enrolled.linkerd.enrolled : null;
 
   const nsCell = (r: Omit<OverviewRow, "namespaces">): React.ReactNode => {
     if (r.state !== "installed") return <span className="text-mute">-</span>;
@@ -122,10 +127,26 @@ export function MeshOverview({ context, rows, search, onOpenPage, onOpenRoutes, 
 
   return (
     <>
-      <div className="flex flex-col items-end gap-2">
+      <div className="relative grid min-w-0 gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
+        <MetricCard icon={<Boxes size={13} />} label="Curated meshes found" value={String(installed)} unit="of 3" sub={<span className="text-mute">Istio, Linkerd and Cilium</span>} />
+        <MetricCard icon={<Layers size={13} />} label="API groups" value={String(apiGroups)} unit="found" sub={<span className="text-mute">Across detected mesh APIs</span>} />
+        <MetricCard
+          icon={<Server size={13} />} label="Enrollments" value={enrolledCount === null ? "–" : String(enrolledCount)} unit="namespace counts"
+          sub={<span className="text-mute">{ns.isError ? (isForbidden(nsMessage) ? "No access" : "Couldn't load") : "Istio and Linkerd; totals may overlap"}</span>}
+        />
+        <MetricCard
+          icon={<Network size={13} />} label="Mesh routes" value={routes.count === null ? "–" : String(routes.count)} unit={routes.count === 1 ? "route" : "routes"}
+          sub={<span className="text-mute">{routes.count === null && routes.q.isError ? (routeCountError(routes.q).forbidden ? "No access" : "Couldn't load") : "Service-parent HTTPRoutes"}</span>}
+        />
+      </div>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h3 className="text-[13px] font-semibold text-ink">Browse mesh resources</h3>
+          <p className="mt-0.5 text-[12px] text-mute">Choose a mesh to view its resource kinds.</p>
+        </div>
         <Disclosure open={looks.open} onToggle={looks.toggle} controls={looks.id}>What Garita looks for</Disclosure>
         {looks.open && (
-          <div id={looks.id} className={`${CARD} self-stretch p-3 flex flex-col gap-1.5 text-[11.5px] text-mute`}>
+          <div id={looks.id} className={`${CARD} w-full p-3 flex flex-col gap-1.5 text-[11.5px] text-mute`}>
             <ul className="flex flex-col gap-1">
               {rows.map((r) => <li key={r.mesh}>{lookedForLine(r)}</li>)}
             </ul>
@@ -145,46 +166,54 @@ export function MeshOverview({ context, rows, search, onOpenPage, onOpenRoutes, 
         <p className="text-[12px] text-mute px-1">No meshes match "{search}".</p>
       ) : (
         <div className={`${CARD} overflow-x-auto`}>
-          <table className="w-full text-[12px]">
+          <table className="w-full border-separate border-spacing-0 text-[12px]">
             <caption className="sr-only">Service meshes, the APIs this cluster serves for each, and the namespaces enrolled</caption>
             <thead>
-              <tr className="text-left text-mute text-[10.5px] uppercase tracking-wider border-b border-edge">
-                <th scope="col" className="px-3 py-2 font-medium">Mesh</th>
-                <th scope="col" className="px-3 py-2 font-medium">Status</th>
-                <th scope="col" className="px-3 py-2 font-medium">API groups found</th>
-                <th scope="col" className="px-3 py-2 font-medium">Namespaces</th>
+              <tr className="bg-surface-sunken/70 text-left text-mute text-[10.5px] uppercase tracking-wider">
+                <th scope="col" className="border-b border-edge px-3 py-2.5 font-medium">Mesh</th>
+                <th scope="col" className="border-b border-edge px-3 py-2.5 font-medium">Status</th>
+                <th scope="col" className="border-b border-edge px-3 py-2.5 font-medium">API groups found</th>
+                <th scope="col" className="border-b border-edge px-3 py-2.5 font-medium">Namespaces</th>
               </tr>
             </thead>
             <tbody>
-              {shown.map((r) => (
+              {shown.map((r, index) => {
+                const selected = !!r.page && selectedMesh === r.page;
+                return (
                 <Fragment key={r.key}>
-                  <tr className={`align-top ${r.sub ? "" : "border-b border-edge-raw/70"}`}>
-                    <th scope="row" className="px-3 py-2 text-left font-normal">
+                  <tr className={`align-middle ${index % 2 === 0 ? "bg-surface-tint/3" : "bg-transparent"} hover:bg-surface-tint/8`}>
+                    <th scope="row" className="px-2 py-1.5 text-left font-normal">
                       <button
                         type="button"
-                        onClick={() => (r.routes ? onOpenRoutes() : onOpenPage(r.page!))}
-                        className={`inline-flex items-center gap-1 text-[12.5px] text-accent hover:underline rounded-xs ${FOCUS}`}
+                        onClick={(event) => {
+                          if (r.routes) { onOpenRoutes(); return; }
+                          event.currentTarget.focus();
+                          onSelectMesh(r.page!, event.currentTarget);
+                        }}
+                        aria-label={r.routes ? "Mesh routes: open HTTPRoutes filtered to mesh routes" : `Details for ${r.label}`}
+                        aria-expanded={r.routes ? undefined : selected}
+                        aria-controls={r.routes ? undefined : "mesh-overview-detail"}
+                        aria-current={selected ? "true" : undefined}
+                        className={`group flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2 text-left text-[12.5px] ${selected ? "bg-accent/12 text-ink ring-1 ring-accent/30" : "text-accent hover:bg-accent/8 hover:text-ink"} ${FOCUS}`}
                       >
                         {r.label}
-                        {r.routes && (
-                          <>
-                            <ArrowUpRight size={12} aria-hidden />
-                            <span className="sr-only">, opens HTTPRoutes</span>
-                          </>
-                        )}
+                        {r.routes
+                          ? <ArrowUpRight size={13} aria-hidden className="shrink-0 text-mute group-hover:text-accent" />
+                          : <ChevronRight size={14} aria-hidden className="shrink-0 text-mute group-hover:text-accent" />}
                       </button>
                     </th>
                     <td className="px-3 py-2"><StatusChip state={r.state} none={r.none} /></td>
                     <td className="px-3 py-2 min-w-0 break-words">{r.groups}</td>
-                    <td className="px-3 py-2 text-[12px] text-ink whitespace-nowrap">{nsCell(r)}</td>
+                    <td className="px-3 py-2 text-[12px] text-ink whitespace-nowrap tabular-nums">{nsCell(r)}</td>
                   </tr>
                   {r.sub && (
-                    <tr className="border-b border-edge-raw/70">
+                    <tr className={`${index % 2 === 0 ? "bg-surface-tint/3" : "bg-transparent"} border-b border-edge-raw/70`}>
                       <td colSpan={4} className="px-3 pb-2 text-[11.5px] text-mute">{r.sub}</td>
                     </tr>
                   )}
                 </Fragment>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -93,11 +93,6 @@ interface ConfirmModalProps {
   kubectlEquivalent?: KubectlEquiv | null;
   /** Slot 7: a guardrail / notice line, above the typed input. */
   notice?: ReactNode;
-  /**
-   * An acknowledgement checkbox gate. The primary stays inert until it is ticked, `⌘↵`
-   * never fires past it, and it resets whenever the dialog reopens.
-   */
-  acknowledge?: { label: ReactNode; reason?: string };
 }
 
 const SIZE_CLASS: Record<ConfirmSize, string> = {
@@ -143,10 +138,8 @@ export function ConfirmModal({
   initialFocus,
   kubectlEquivalent,
   notice,
-  acknowledge,
 }: ConfirmModalProps) {
   const [typedValue, setTypedValue] = useState("");
-  const [acked, setAcked] = useState(false);
   const g = useClusterIdentity(context ?? "");
   const guard = !!context && !ignoreGuardrails;
   // G1: the guardrail types the cluster label — but never adds a SECOND typed field (D3-6).
@@ -165,21 +158,17 @@ export function ConfirmModal({
   const inputRef = useRef<HTMLInputElement>(null);
 
   const typingMatches = !effectiveTyping || typedValue === effectiveTyping;
-  const ackPending = !!acknowledge && !acked;
-  const blocked = isPending || !typingMatches || hostDisabled || ackPending || readOnlyBlocked;
-  // One primary reason (00 DISABLE-PRECEDENCE): the host's, then the checkbox, then read-only.
+  const blocked = isPending || !typingMatches || hostDisabled || readOnlyBlocked;
+  // One primary reason (00 DISABLE-PRECEDENCE): the host's, then read-only.
   const reasonText =
     (hostDisabled ? confirmDisabledReason : undefined) ??
-    (ackPending ? (acknowledge?.reason ?? "Tick the box to continue.") : undefined) ??
     (readOnlyBlocked ? readOnlyRefusal(guardLabel) : undefined);
-  const showReason = !!reasonText && (hostDisabled || ackPending || readOnlyBlocked);
+  const showReason = !!reasonText && (hostDisabled || readOnlyBlocked);
 
   // C6: the typed value never survives a close, a reopen, or a change of what
-  // must be typed (e.g. the drain dialog going back to review). Same for the
-  // acknowledgement checkbox.
+  // must be typed (e.g. the drain dialog going back to review).
   useEffect(() => {
     setTypedValue("");
-    setAcked(false);
   }, [open, effectiveTyping]);
 
   // Keep the latest props reachable from the window listener without
@@ -367,18 +356,6 @@ export function ConfirmModal({
               {notice}
               {guardNotice && <span>{guardNotice}</span>}
             </div>
-          )}
-
-          {acknowledge && (
-            <label className="mb-3 flex items-start gap-2 text-[12px] text-ink cursor-pointer">
-              <input
-                type="checkbox"
-                checked={acked}
-                onChange={(e) => setAcked(e.target.checked)}
-                className="mt-0.5 accent-accent"
-              />
-              <span>{acknowledge.label}</span>
-            </label>
           )}
 
           {effectiveTyping && (

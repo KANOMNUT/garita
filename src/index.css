@@ -17,6 +17,16 @@
   ::placeholder {
     color: var(--color-gray-400);
   }
+  select option {
+    background-color: rgb(var(--c-surface-input));
+    color: rgb(var(--c-ink));
+  }
+  :root:not([data-theme="light"]) select {
+    color-scheme: dark;
+  }
+  :root[data-theme="light"] select {
+    color-scheme: light;
+  }
 }
 
 @layer base {

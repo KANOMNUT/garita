@@ -38,7 +38,7 @@ function GroupsCard({ groups }: { groups: Pick<MeshApis, "groups"> }) {
 }
 
 /**
- * The page of one mesh (Istio, Linkerd, Cilium, Other meshes): its state cards, or the summary strip, the kind tabs and the
+ * The page of one mesh (Istio, Linkerd, Cilium, Other meshes): its state cards, or the summary strip, the note on the shown kind and the
  * objects list (`children`, built by the host: the table of the shown kind, the same view and panel as on the CRDs page).
  * The heading, the status chip and the intro line are the dispatcher's (`MeshView`). Every state keeps a home here: a mesh that
  * could not be checked, one that is not installed, and (Other meshes) none found or some failed.
@@ -104,7 +104,7 @@ export function MeshKindPage({ context, page, rows, crd, visible, onPickKind, on
             <button type="button" onClick={onRetry} className={`${BUTTON_QUIET} shrink-0`}>Retry</button>
           </div>
         )}
-        <div className="relative grid gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
+        <div className="relative grid min-w-0 gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
           <MetricCard
             icon={<Boxes size={13} />}
             label="Meshes found"
@@ -114,8 +114,8 @@ export function MeshKindPage({ context, page, rows, crd, visible, onPickKind, on
           />
           <GroupsCard groups={allGroups} />
         </div>
-        <MeshKinds sections={sections} crd={crd} onPick={onPickKind} />
-        <div className="flex-1 min-h-[220px] flex flex-col">{children}</div>
+        <MeshKinds sections={sections} crd={crd} />
+        <div className="flex-1 min-h-[220px] min-w-0 flex flex-col">{children}</div>
       </>
     );
   }
@@ -152,7 +152,7 @@ export function MeshKindPage({ context, page, rows, crd, visible, onPickKind, on
       {page === "cilium" && (
         <p className="rounded-md bg-status-info/10 ring-1 ring-status-info/30 p-2.5 text-[12px] text-ink">{CILIUM_CAVEAT}</p>
       )}
-      <div className="relative grid gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
+      <div className="relative grid min-w-0 gap-3 grid-cols-[repeat(auto-fit,minmax(200px,1fr))]">
         <GroupsCard groups={row} />
         {page === "cilium" ? (
           <MetricCard icon={<Boxes size={13} />} label="Namespaces enrolled" value="–" unit="" sub={<span className="text-mute">Cilium has no per-namespace enrollment.</span>} />
@@ -161,8 +161,8 @@ export function MeshKindPage({ context, page, rows, crd, visible, onPickKind, on
         )}
         <MeshRoutesCard context={context} gatewayApi={gatewayApi} visible={visible} routesCrd={routesCrd} onShow={onPickKind} onNewRoute={onNewRoute} />
       </div>
-      <MeshKinds sections={sections} crd={crd} onPick={onPickKind} />
-      <div className="flex-1 min-h-[220px] flex flex-col">{children}</div>
+      <MeshKinds sections={sections} crd={crd} />
+      <div className="flex-1 min-h-[220px] min-w-0 flex flex-col">{children}</div>
     </>
   );
 }

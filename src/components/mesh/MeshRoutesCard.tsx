@@ -29,16 +29,16 @@ export function routeCountError(q: { error: Error | null }): { forbidden: boolea
 /**
  * The Mesh routes card of a mesh page's summary strip. Per-mesh attribution is a named skip (the controller names are not
  * verified), so the card says the cluster-wide count and that Garita can't tell which mesh handles them. Show and
- * New mesh route… exist only when the page has the Gateway API HTTPRoute tab (`routesCrd`); both stay on the page.
+ * New mesh route… exist only when the page has the Gateway API HTTPRoute kind (`routesCrd`); both stay on the page.
  */
 export function MeshRoutesCard({ context, gatewayApi, visible, routesCrd, onShow, onNewRoute }: {
   context: string;
   /** The detection state of the Gateway API row ("gamma"). Absent: nothing is listed and no route can be created. */
   gatewayApi?: PresenceState;
   visible?: boolean;
-  /** The CRD of the page's HTTPRoute tab, or undefined when the page has none. */
+  /** The CRD of the page's HTTPRoute kind, or undefined when the page has none. */
   routesCrd?: CRD;
-  /** Show: picks the HTTPRoute tab. */
+  /** Show: picks the HTTPRoute kind. */
   onShow?: (crd: CRD) => void;
   /** New mesh route…: the HTTPRoute creator with Service (mesh) preselected. */
   onNewRoute?: (crd: CRD) => void;

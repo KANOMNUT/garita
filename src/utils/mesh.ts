@@ -8,7 +8,7 @@ import type { MeshKindsPage } from "./resourceQueryKey";
 /** The meshes with a curated page. Every other table row is generic and goes on the Other meshes page. */
 export type CuratedMesh = "istio" | "linkerd" | "cilium";
 
-/** The CRD of the Gateway API HTTPRoute: on a mesh page its tab is the Networking HTTPRoutes view with the mesh filter, not a plain objects list. */
+/** The CRD of the Gateway API HTTPRoute: on a mesh page this kind is the Networking HTTPRoutes view with the mesh filter, not a plain objects list. */
 export const GATEWAY_HTTPROUTE_CRD = "httproutes.gateway.networking.k8s.io";
 
 /**
@@ -33,7 +33,7 @@ export function meshCrd(g: MeshGroup, r: MeshResource): CRD {
 // ─── Display labels ──────────────────────────────────────────────────────────
 
 // Istio has its own Gateway and Linkerd its own HTTPRoute. A delete confirm that reads "Delete Gateway foo" is
-// ambiguous, so every place that names a kind (kind tab, list title, row trash, panel header, delete confirm) goes
+// ambiguous, so every place that names a kind (Sidebar kind row, list title, row trash, panel header, delete confirm) goes
 // through this one helper. Everything else is the kind itself.
 const KIND_LABELS: Record<string, string> = {
   "networking.istio.io/Gateway": "Istio Gateway",
@@ -118,9 +118,9 @@ function findResource(groups: readonly MeshGroup[], group: string, kind: string)
 export const MORE_KINDS_TITLE = "More kinds";
 
 /**
- * The kind sections of a mesh page (the tabs). Empty unless the page's mesh is `installed`: a kind behind a "not served"
+ * The kind sections of a mesh page (the Sidebar's groups). Empty unless the page's mesh is `installed`: a kind behind a "not served"
  * card would give the page nothing to show. A curated kind the cluster does not serve has no entry (A.2: an unserved
- * curated kind is a guess about the mesh version, and a wrong guess is a dead tab). The Gateway API kinds in a Routes
+ * curated kind is a guess about the mesh version, and a wrong guess is a dead row). The Gateway API kinds in a Routes
  * section come from the `gamma` row, since `gateway.networking.k8s.io` is not one of the mesh's own groups. Other
  * meshes: one section per generic mesh the cluster serves, its kinds in API group then kind order.
  */

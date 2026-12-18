@@ -3757,8 +3757,6 @@ export function ResourceDetailPanel({ resource, context, onClose, onNavigate, co
                         name={name}
                         kindLabel={kindLabel(resource)}
                         yaml={editContent}
-                        hasForm={!!EDIT_FORM[resource.kind]}
-                        onOpenForm={() => { setConfirmSave(false); setEditMode(false); setShowEditor(true); }}
                         onClose={() => setConfirmSave(false)}
                         onSaved={() => { setConfirmSave(false); setEditMode(false); }}
                       />

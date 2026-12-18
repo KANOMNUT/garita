@@ -451,6 +451,15 @@ export interface CustomResourceOwner {
   controller: boolean;
 }
 
+export interface CustomResourceSummaryField {
+  label: string;
+  values: string[];
+}
+
+export interface CustomResourceConfigurationSummary {
+  fields: CustomResourceSummaryField[];
+}
+
 /** Mirrors crds.rs CustomResourceDetail (get_custom_resource; the command returns null when the object is gone). */
 export interface CustomResourceDetail {
   name: string;
@@ -471,6 +480,8 @@ export interface CustomResourceDetail {
   annotations: Record<string, string>;
   owners: CustomResourceOwner[];
   finalizers: string[];
+  /** Allowlisted spec summaries for supported mesh kinds and versions; absent for other CRDs. */
+  configuration_summary?: CustomResourceConfigurationSummary | null;
 }
 
 /** Frontend only: the object a custom resource panel or delete confirm acts on, with the CRD it was listed under. */
@@ -1057,6 +1068,7 @@ export interface YamlSavePreview {
   message: string;
   live: Record<string, unknown> | null;
   result: Record<string, unknown> | null;
+  /** Always [] since v2.5.0; the field stays so the IPC shape is frozen. */
   dropped_paths: string[];
 }
 

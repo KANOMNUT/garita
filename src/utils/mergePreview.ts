@@ -14,7 +14,7 @@ import type { DiffRow } from "./diffRows";
 import { isSecretMaskedPath, maskSecretValue } from "./diffRows.ts";
 
 // Re-typed onto the shared DiffRow (F3). The state set stays NARROWER on purpose: Merge
-// from file never renders a `removed` row from absence (00 §3.5) and never `dropped`.
+// from file never renders a `removed` row from absence (00 §3.5).
 // `import type` only — check-emit.ts loads this file under Node type-stripping.
 export type PreviewRow = DiffRow & {
   to: string;

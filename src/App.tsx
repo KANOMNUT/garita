@@ -198,6 +198,18 @@ function AppInner() {
   // activeResource changes (like crdTarget), and the effect on [namespace, activeResource] clears it when the list is left. The
   // Overview is mainView "mesh" and has no state of its own.
   const [meshPage, setMeshPage] = useState<MeshKindsPage | null>(null);
+  // The Overview row whose detail pane is open, and the button that opened it. Close and Esc give the focus back; a row the
+  // search removed is detached, and focusing it does nothing.
+  const [selectedOverviewMesh, setSelectedOverviewMesh] = useState<MeshKindsPage | null>(null);
+  const meshOverviewOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const selectOverviewMesh = useCallback((page: MeshKindsPage, opener: HTMLButtonElement) => {
+    meshOverviewOpenerRef.current = opener;
+    setSelectedOverviewMesh(page);
+  }, []);
+  const closeOverviewMeshDetail = useCallback(() => {
+    setSelectedOverviewMesh(null);
+    window.requestAnimationFrame(() => meshOverviewOpenerRef.current?.focus());
+  }, []);
   // The HTTPRoutes route-type filter. Never remembered: every navigation (setActiveResource) resets it; the Overview's "Mesh routes" row sets "mesh" right after.
   const [routeFilter, setRouteFilter] = useState<RouteFilter>("all");
   const [search, setSearch] = useState("");
@@ -255,7 +267,7 @@ function AppInner() {
   const qc = useQueryClient();
   const [currentContext, setActiveContext] = useActiveContext();
   const identity = useClusterIdentity(currentContext);
-  // The kind a mesh page shows when no tab was picked: the first one the cluster serves. Derived, never set by an effect, and
+  // The kind a mesh page shows when none was picked: the first one the cluster serves. Derived, never set by an effect, and
   // the dependency is the query's own data (not `?? []`, a new array every render). Same query as the Sidebar's: no extra request.
   const { data: meshRows } = useMeshApis(currentContext);
   const meshFirstCrd = useMemo(
@@ -264,7 +276,7 @@ function AppInner() {
   );
   // The CRD whose objects are on screen, from both entries (the CRDs page's Instances sets crdTarget; a mesh page derives it).
   const shownCrd = crdTarget ?? meshFirstCrd;
-  // The mesh page's HTTPRoute tab is the Networking HTTPRoutes view with the mesh filter, not a plain objects list.
+  // The HTTPRoute kind of a mesh page is the Networking HTTPRoutes view with the mesh filter, not a plain objects list.
   const meshRoutes = !!meshPage && shownCrd?.name === GATEWAY_HTTPROUTE_CRD;
   // Which Sidebar row is lit and what the breadcrumb names: the Overview (its own view) or the kind page on screen.
   const meshActive: MeshPage | null = mainView === "mesh" ? "overview" : mainView === "resources" && activeResource === "crd-instances" ? meshPage : null;
@@ -364,7 +376,7 @@ function AppInner() {
     ? ["who-can", currentContext]
     : mainView === "mesh"
     ? [MESH_QUERY_KEY, currentContext]
-    // A mesh page with no kind to show is a state card: Refresh re-checks and spins. The HTTPRoute tab reads its own query.
+    // A mesh page with no kind to show is a state card: Refresh re-checks and spins. The HTTPRoute kind reads its own query.
     : meshPage && !shownCrd
     ? [MESH_QUERY_KEY, currentContext]
     : meshRoutes
@@ -417,6 +429,12 @@ function AppInner() {
     launchSeq.current++; // a launch still awaiting its namespace check must not undo this switch (M1)
   }, [currentContext]);
 
+  // The Overview's detail pane closes on a context switch and when the Overview is left.
+  useEffect(() => {
+    setSelectedOverviewMesh(null);
+    meshOverviewOpenerRef.current = null;
+  }, [currentContext, mainView]);
+
   // A dismissed banner should reappear on a fresh problem — context switch, or a
   // transition into/out of a non-"ok" state (e.g. recovers then fails again).
   useEffect(() => {
@@ -437,7 +455,7 @@ function AppInner() {
     }
     if (activeResource === "helm") setHelmInstallOpen(true);
     else {
-      // The HTTPRoute tab of a mesh page creates a mesh route (a Service parent), like its card's New mesh route….
+      // The HTTPRoute kind of a mesh page creates a mesh route (a Service parent), like its card's New mesh route….
       setCreatorParentKind(meshRoutes ? "Service" : undefined);
       // Pin the kind on screen: a detection refresh that moves a mesh page's first kind must not swap the creator's CRD under it.
       if (shownCrd) setCrdTarget(shownCrd);
@@ -473,7 +491,7 @@ function AppInner() {
   }, [currentContext]);
   // Service mesh navigation. The Overview is its own view (the picker is hidden there). A kind page is the crd-instances list in a
   // frame: opening another page clears what belongs to the old kind (panel, crdTarget, search) and sets meshPage before activeResource
-  // changes, so the effect on activeResource only ever keeps it. Coming back to the page already on screen keeps its tab and panel,
+  // changes, so the effect on activeResource only ever keeps it. Coming back to the page already on screen keeps its kind and panel,
   // as Pods does. `setActiveResource` would set mainView back to "resources", so the Overview returns before it.
   const openMesh = useCallback((page: MeshPage) => {
     if (page === "overview") {
@@ -490,13 +508,17 @@ function AppInner() {
     }
     setActiveResource("crd-instances");
   }, [meshPage, setActiveResource]);
-  // A kind tab, or Show on the Mesh routes card. The search belongs to the old kind: cleared, and the panel closes, like every kind change.
+  // A kind row in the Sidebar, or Show on the Mesh routes card. The search belongs to the old kind: cleared, and the panel closes, like every kind change.
   const pickMeshKind = useCallback((crd: CRD) => {
     setSelectedResource(null);
     setSelectedCr(null);
     setSearch("");
     setCrdTarget(crd);
   }, []);
+  const openMeshOverviewKind = useCallback((page: MeshKindsPage, crd: CRD) => {
+    openMesh(page);
+    pickMeshKind(crd);
+  }, [openMesh, pickMeshKind]);
   // The Overview's "Mesh routes" row: Networking, with Mesh routes pressed.
   // The count it opens is cluster-wide, so the list is too: the picker moves to All namespaces (the existing setter, no new state).
   const openMeshRoutes = useCallback(() => {
@@ -504,7 +526,7 @@ function AppInner() {
     setNamespace("all");
     setRouteFilter("mesh");
   }, [setActiveResource]);
-  // New mesh route… on a mesh page's card: stays on the page, on the HTTPRoute tab, with Service (mesh) chosen. The picker is not moved:
+  // New mesh route… on a mesh page's card: stays on the page, on the HTTPRoute kind, with Service (mesh) chosen. The picker is not moved:
   // the form starts on its namespace.
   const openNewMeshRoute = useCallback((routesCrd: CRD) => {
     pickMeshKind(routesCrd);
@@ -680,6 +702,7 @@ function AppInner() {
           setSelectedPod(null);
           setSelectedResource(null);
           setSelectedCr(null);
+          if (selectedOverviewMesh) closeOverviewMeshDetail();
         }
       }
       // Single-letter shortcuts ignore anything the user types into (input,
@@ -693,7 +716,7 @@ function AppInner() {
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [handleRefresh, openCreator, overlayOpen]);
+  }, [handleRefresh, openCreator, overlayOpen, selectedOverviewMesh, closeOverviewMeshDetail]);
 
   const isPodView = activeResource === "pods";
   const panelResource = useMemo<SelectedResource | null>(() => {
@@ -711,7 +734,7 @@ function AppInner() {
 
   // The objects list of the crd-instances view: the kind on screen, or null (no kind: a mesh page's state card, or nothing picked).
   // A row click pins the kind (`setCrdTarget`) so a detection refresh that moves a mesh page's first kind cannot close the panel
-  // under unsaved YAML. The HTTPRoute tab is the Networking view with the mesh filter and its normal panel (`selectedResource`).
+  // under unsaved YAML. The HTTPRoute kind is the Networking view with the mesh filter and its normal panel (`selectedResource`).
   const crdList = !shownCrd ? null : meshRoutes ? (
     <HttpRouteView context={currentContext} namespace={namespace} search={search} routeFilter="mesh"
       selectedKey={selectedResource?.kind === "httproute" ? `${selectedResource.item.namespace}/${selectedResource.item.name}` : null}
@@ -736,6 +759,8 @@ function AppInner() {
           onOpenHealth={openHealth}
           meshActive={meshActive}
           onOpenMesh={openMesh}
+          shownCrd={shownCrd}
+          onPickMeshKind={pickMeshKind}
           setActive={setActiveResource}
           onOpenSettings={() => setMainView("settings")}
           onOpenUpdates={openUpdates}
@@ -817,6 +842,10 @@ function AppInner() {
               onOpenPage={openMesh}
               onOpenRoutes={openMeshRoutes}
               onOpenCrds={() => setActiveResource("crd")}
+              selectedOverviewMesh={selectedOverviewMesh}
+              onSelectOverviewMesh={selectOverviewMesh}
+              onCloseOverviewDetail={closeOverviewMeshDetail}
+              onOpenKind={openMeshOverviewKind}
             />
           )}
           {/* Hidden mount: the form and the last result survive leaving; the query runs only while visible. */}
@@ -1104,7 +1133,7 @@ function AppInner() {
               )}
               {activeResource === "crd-instances" && (
                 meshPage ? (
-                  // The kind page's frame (state cards, strip, tabs) around the list. Keyed on the context, like the Overview's mount.
+                  // The kind page's frame (state cards, strip) around the list. Keyed on the context, like the Overview's mount.
                   <MeshView
                     key={currentContext}
                     context={currentContext}

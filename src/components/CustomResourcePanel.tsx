@@ -55,6 +55,7 @@ function Skeleton({ rows }: { rows: number }) {
 
 function Overview({ crd, detail }: { crd: CRD; detail: CustomResourceDetail }) {
   const clusterScoped = crd.scope === "Cluster";
+  const summary = detail.configuration_summary;
   return (
     <>
       <KV k="Kind" v={detail.kind} />
@@ -77,6 +78,15 @@ function Overview({ crd, detail }: { crd: CRD; detail: CustomResourceDetail }) {
       )}
       <KV k="Finalizers" wrap v={detail.finalizers.length > 0 ? detail.finalizers.join(", ") : "None"} />
       {detail.deletion_timestamp && <KV k="Deletion requested" v={detail.deletion_timestamp} />}
+      {summary && summary.fields.length > 0 && (
+        <section className="mt-3 border-t border-edge pt-3" aria-label="Configuration summary">
+          <h4 className="text-[11px] uppercase tracking-wider text-mute mb-1">Configuration</h4>
+          <p className="text-[10.5px] text-mute mb-2">Saved settings only; this does not show live traffic or effective policy.</p>
+          {summary.fields.map((field) => (
+            <KV key={field.label} k={field.label} wrap v={field.values.join(", ")} />
+          ))}
+        </section>
+      )}
     </>
   );
 }
@@ -428,8 +438,6 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
                         name={item.name}
                         kindLabel={kindName}
                         yaml={editContent}
-                        hasForm={false}
-                        onOpenForm={() => {}}
                         onClose={() => setConfirmSave(false)}
                         onSaved={() => { setConfirmSave(false); setEditMode(false); }}
                       />
