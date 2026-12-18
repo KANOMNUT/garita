@@ -96,7 +96,8 @@ Per-release detail is in [`CHANGELOG.md`](CHANGELOG.md).
 - **RBAC**: ServiceAccounts, Roles, ClusterRoles, RoleBindings, ClusterRoleBindings
 - **Cluster**: Nodes, Namespaces (a Terminating namespace shows what blocks its deletion), CRDs, PriorityClasses, Events, Mutating/ValidatingWebhookConfigurations
 - **Custom Resources**: the CRDs page groups every installed CRD by API group; open a CRD's objects to view, edit (checked by a server dry run first) or delete them
-- **Service mesh**: Overview, Istio, Linkerd, Cilium and Other meshes pages show which mesh APIs the cluster serves, which namespaces carry the mesh's enrollment labels or annotation, and each mesh's main kinds, which open as custom resource lists. Garita reads the cluster's APIs only, so it can't tell whether a mesh's control plane is running.
+- **Service mesh**: Overview, Istio, Linkerd, Cilium and Other meshes pages show a summary and each kind's objects in place, with details in the right panel. Pick a kind under its mesh in the Sidebar. Pages follow the namespace picker. Garita reads the cluster's APIs only, so it can't tell whether a mesh's control plane is running.
+- **Foldable Sidebar sections**: fold a section to save space; its item count and current page stay visible. Collapse all / Expand all controls sit at the top, and Garita remembers your choice on this computer.
 - **Helm** releases; **ArgoCD** Applications, ApplicationSets, AppProjects and Repositories; **Flux v2** Kustomizations and HelmReleases
 
 ### Clusters and access

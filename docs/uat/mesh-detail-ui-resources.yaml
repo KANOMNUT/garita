@@ -1,0 +1,119 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: garita-detail-preview
+  namespace: mesh-uat
+  labels:
+    app.kubernetes.io/managed-by: garita-uat-ui-fixture
+    app.kubernetes.io/part-of: garita-mesh-detail-preview
+  annotations:
+    garita.dev/purpose: UAT fixture for resource list and detail panel checks; no matching pods are created.
+spec:
+  selector:
+    app.kubernetes.io/name: garita-detail-preview
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+---
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: garita-detail-preview
+  namespace: mesh-uat
+  labels:
+    app.kubernetes.io/managed-by: garita-uat-ui-fixture
+    app.kubernetes.io/part-of: garita-mesh-detail-preview
+  annotations:
+    garita.dev/purpose: UAT fixture for the Istio DestinationRule detail panel.
+spec:
+  host: garita-detail-preview.mesh-uat.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      simple: ROUND_ROBIN
+  subsets:
+    - name: stable
+      labels:
+        version: stable
+    - name: canary
+      labels:
+        version: canary
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: garita-detail-preview
+  namespace: mesh-uat
+  labels:
+    app.kubernetes.io/managed-by: garita-uat-ui-fixture
+    app.kubernetes.io/part-of: garita-mesh-detail-preview
+  annotations:
+    garita.dev/purpose: UAT fixture for the Istio VirtualService detail panel.
+spec:
+  hosts:
+    - garita-detail-preview.mesh-uat.svc.cluster.local
+  gateways:
+    - mesh
+  http:
+    - name: detail-preview
+      match:
+        - uri:
+            prefix: /detail-preview
+      route:
+        - destination:
+            host: garita-detail-preview.mesh-uat.svc.cluster.local
+            subset: stable
+          weight: 80
+        - destination:
+            host: garita-detail-preview.mesh-uat.svc.cluster.local
+            subset: canary
+          weight: 20
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: garita-detail-preview
+  namespace: mesh-uat
+  labels:
+    app.kubernetes.io/managed-by: garita-uat-ui-fixture
+    app.kubernetes.io/part-of: garita-mesh-detail-preview
+  annotations:
+    garita.dev/purpose: UAT fixture for the Istio Gateway detail panel; selector matches no pods.
+spec:
+  selector:
+    app.kubernetes.io/name: garita-detail-gateway-preview
+  servers:
+    - port:
+        number: 18080
+        name: http-preview
+        protocol: HTTP
+      hosts:
+        - preview.mesh-uat.example.test
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: garita-detail-preview
+  namespace: mesh-uat
+  labels:
+    app.kubernetes.io/managed-by: garita-uat-ui-fixture
+    app.kubernetes.io/part-of: garita-mesh-detail-preview
+  annotations:
+    garita.dev/purpose: UAT fixture for Service-parent HTTPRoute details; parent Service has no backing pods.
+spec:
+  parentRefs:
+    - group: ""
+      kind: Service
+      name: garita-detail-preview
+      port: 8080
+  hostnames:
+    - route-preview.mesh-uat.example.test
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /detail-preview
+      backendRefs:
+        - name: reviews
+          port: 9080
+          weight: 1

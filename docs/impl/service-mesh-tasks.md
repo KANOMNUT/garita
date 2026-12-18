@@ -2,7 +2,7 @@
 
 **Status:** FROZEN 2026-12-10 (Addendum A). **Version:** v2.4.2 kube bump first; P1 + M1 + M2 v2.5.0; P2 v2.6.0 (A.7). **Branch:** `docs/k8s-1.36-1.38-and-mesh`. **Owner:** tech-lead.
 
-**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: Addendum K2 > Addendum K1 > Addendum K0 > Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
+**Flow (DRAFT-brief variant), done.** This file → U1 wrote `docs/ux/27-service-mesh-nav.md` → T3 reviewed it and froze the contract in Addendum A. **Precedence: K2.14 > the rest of Addendum K2 > Addendum K1 > Addendum K0 > Addendum A > sections 0 to 8 (the brief) > UX doc 27.** Section 5 is kept as history; A.3 replaces it.
 
 ---
 
@@ -286,6 +286,17 @@ Sidebar
 YAML save
 17. Review & save on a ConfigMap and on a custom resource: the diff, "No differences.", a rejected and an unavailable preview behave as before.
 18. No page re-renders without end: open each mesh page and leave it for a minute with the developer tools open (no requests beyond the normal polls, no "Maximum update depth" error).
+
+### K2.14 Amendments (user decisions, 2026-12-16 and 2026-12-18)
+
+Built after the K2 freeze. Where this differs from K2.1 to K2.13, this wins.
+
+1. **Kinds move from tabs to the Sidebar** (option 2 of `docs/ux/service-mesh-page-options.html`; plan `docs/plan-service-mesh-sidebar-kinds.md`). On a kind page the `meshSections` groups sit under the active mesh row, and each group folds. This voids the tabs of U-K2-2, the tab rows in the K2.2 sketch, the `MeshKinds` bullet of K2.5 (it now shows the open kind's name and notes) and the tab wording of checks 1, 5, 7 and 10 to 12 in K2.13. `shownCrd`, `pickMeshKind` and the pin are unchanged.
+2. **Two rows are lit on a kind page**, the mesh row and the kind row. This replaces "exactly one row is lit" (K2.6, checks 1 and 7). The folded count stays the section's own rows, so Service mesh always says 5.
+3. **Overview detail pane** (plan `docs/plan-service-mesh-overview-detail-pane.md`). A mesh row opens a pane beside the Overview instead of the mesh page; **Open {mesh} page** is in the pane. It reads the detection rows only.
+4. **Configuration summary in the custom resource panel.** `get_custom_resource` gains `configuration_summary`, built in Rust. This voids "there is no Rust work", "No security review" and "`make live` is not repeated": before the release commit, owed are a security review of `mesh_configuration_summary`, the cargo gates and one `make live` run.
+5. **F3b gate:** `grep -rniw "running\|healthy" src/components/mesh` now matches two lines, `MESH_INTRO` and the pane's sentence that says the same.
+6. **Native `<select>` follows the theme** through a theme-scoped `color-scheme` (2026-12-18). This replaces the v1.4.2 rule that no `color-scheme` is set.
 
 ---
 

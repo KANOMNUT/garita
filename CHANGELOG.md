@@ -9,8 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Service mesh Overview detail pane.** Select Istio, Linkerd, Cilium or Other meshes to inspect discovered APIs and resource kinds without leaving the Overview. Open the existing mesh page or kind list from the pane; Mesh routes still opens filtered HTTPRoutes.
+- **Mesh resource configuration summaries.** Object Overviews show saved hosts, routes, destinations, configured weights and related settings for supported Istio and Gateway API resources. Garita sends only allowlisted summary fields; unknown kinds stay metadata-only.
+- **Foldable Sidebar sections.** Click a section heading to fold it; the folded section shows its item count and keeps the current page visible. Collapse all and Expand all are at the top. Folded sections are remembered on this computer.
+- **New mesh route…** on a mesh page opens New HTTPRoute with **Service (mesh)** chosen. HTTPRoute backends show their share of traffic beside the weight.
 - **Mesh routes in the HTTPRoute forms.** New HTTPRoute has an **Attach to** choice: **Gateway (ingress)** or **Service (mesh)**. An HTTPRoute with a Service parent can now be edited with a form: change the parent Service, and change, add or remove backends and their weights. Everything else on the route is kept. Gateway routes are still edited as YAML. The form also checks ports and weights before Create.
 - **Guided forms for Istio.** VirtualService, DestinationRule and PeerAuthentication have a create form (**New VirtualService** and so on, on the kind's list) and an edit form (the pencil in the object's panel). VirtualService covers hosts, gateways and HTTP routes with weights; DestinationRule covers the host, TLS mode, load balancer and subsets; PeerAuthentication says which workloads it applies to, explains each mTLS mode and warns before `STRICT`. Fields a form doesn't show are kept when you save.
+
+### Changed
+
+- **Mesh pages list their resources in place.** Istio, Linkerd, Cilium and Other meshes show a summary, the selected kind's objects and its detail panel on one page. The kinds are grouped under the mesh in the Sidebar, and each group folds. Mesh pages follow the namespace picker.
+- **The New menu names the kind** on a list with a guided form, and after creating an object with a form the list is filtered to its name.
+- **Dropdown menus follow the theme.** Native dropdown lists are dark on the dark theme and light on the light theme.
 
 ### Fixed
 
