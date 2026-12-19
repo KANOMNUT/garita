@@ -5,6 +5,12 @@
 
 **User answers, all resolved (2026-12-10).** The brief's section 8 questions are closed; this document carries no open question.
 
+**Navigation update (2026-12-16):** Implement option 2 from `docs/ux/service-mesh-page-options.html`. On a mesh kind page, discovered kinds now appear in the Service mesh Sidebar under their existing `meshSections` groups. Each group folds independently; the group containing the shown kind opens by default, and a folded group keeps its active kind visible. This replaces the earlier decision to omit per-kind Sidebar rows and the in-page kind tabs. The mesh pages, CRD list and detail panel contracts remain in force.
+
+**Overview detail pane (2026-12-16, `docs/plan-service-mesh-overview-detail-pane.md`).** Selecting Istio, Linkerd, Cilium or Other meshes opens a resizable detail pane beside the Overview. The selected row stays visibly selected and exposes `aria-current` and `aria-controls`. The pane uses cached `MeshApis` plus `meshSections` only: API state, marker group and kind, discovered API groups and versions, and grouped resource kinds with discovered scope and version. Each kind's **View objects** action opens the existing mesh page and kind list; the existing object flow still opens `CustomResourcePanel`. **Open {mesh} page** opens the mesh page without selecting a kind. The **Mesh routes** row keeps direct navigation to filtered HTTPRoutes. Close and Escape restore focus to the row that opened the pane. Leaving Overview or changing context clears selection. This first slice has no object counts or resource summaries, performs no per-kind requests, and renders no object YAML or specs.
+
+**Object configuration summary follow-up (2026-12-16).** In the existing `CustomResourcePanel` object's Overview tab, show concise, backend-built configuration fields for supported group/version/kind combinations: Istio `VirtualService`, `DestinationRule`, `Gateway`, `AuthorizationPolicy` and `PeerAuthentication`, plus Gateway API `Gateway` and `HTTPRoute`. This is separate from the inventory-only mesh Overview pane above. The summary uses an allowlist; unknown kinds and versions stay metadata-only. It never sends the full spec, and labels values as saved configuration rather than live traffic or effective policy.
+
 | ID | Answer | Where it lands here |
 |---|---|---|
 | RESOLVED Q1 | App Mesh, OpenShift Service Mesh 2.x and Open Service Mesh are cut. No row, no note. Their APIs stay reachable on the CRDs page. | "Other meshes" lists Consul, Kuma / Kong Mesh and AWS Lattice only (section 6.5). |
@@ -23,7 +29,7 @@
 3. Opening a kind from a mesh page reuses the v2.4.1 objects list (`crd-instances`) and the custom resource panel unchanged, with one new piece of state, the **origin** (`crdOrigin`), that decides which Sidebar row is lit and where Back goes.
 4. P1 adds no write path. P2 adds four create forms and four edit forms, and the narrow HTTPRoute edit form.
 
-**What the minimal version skips** (each named so nobody assumes it): object counts per kind; a namespace picker on mesh pages; traffic metrics, a control-plane health card and a sidecar badge per pod (the brief's skips stand); a per-mesh filter of routes unless T3 ships `controllerName`; GRPCRoute as a Networking kind; any Sidebar row per kind; AuthorizationPolicy forms (P2b); cross-namespace parent Services in the HTTPRoute form; a user-defined API group; a per-mesh palette entry for each kind.
+**What the minimal version skips** (each named so nobody assumes it): object counts per kind; a namespace picker on mesh pages; traffic metrics, a control-plane health card and a sidecar badge per pod (the brief's skips stand); a per-mesh filter of routes unless T3 ships `controllerName`; GRPCRoute as a Networking kind; AuthorizationPolicy forms (P2b); cross-namespace parent Services in the HTTPRoute form; a user-defined API group; a per-mesh palette entry for each kind. The 2026-12-16 navigation update above supersedes the earlier exclusion of Sidebar kind rows.
 
 ---
 

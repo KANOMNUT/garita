@@ -1,10 +1,13 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { X, Loader2 } from "lucide-react";
-import { useCreateResource } from "../hooks/useResources";
+import { useCreateResource, useCustomResourcePermissions } from "../hooks/useResources";
 import { RESOURCE_TEMPLATE, type CreatableKind } from "../utils/resourceTemplates";
 import { RESOURCE_QUERY_KEY } from "../utils/resourceQueryKey";
-import { CREATE_FORM } from "./create/registry";
+import { CREATE_FORM, MESH_CREATE_FORM } from "./create/registry";
+import type { CRD } from "../types/k8s";
+import { crDeniedReason, crdReadVersion } from "../utils/crds";
+import { meshKindLabel } from "../utils/mesh";
 import { ClusterBadge } from "./ConfirmModal";
 import { useClusterIdentity } from "../utils/clusterIdentity";
 import { useModalLayer } from "../utils/modalLayer";
@@ -17,18 +20,30 @@ interface ResourceCreatorProps {
   context: string;
   resourceType: CreatableKind;
   namespace: string;
+  /**
+   * The CRD whose objects list opened the creator (the "crd-instances" view). With a registered mesh form it opens in
+   * form mode and creates through create_resource_from_yaml; without one it stays today's blank YAML editor.
+   */
+  crd?: CRD;
+  /** Optional entry-point default for forms that support more than one parent kind. */
+  parentKind?: "Gateway" | "Service";
+  /** Called after a real guided-form create succeeds, with the created object's name. */
+  onCreated?: (name: string) => void;
 }
 
 type Mode = "form" | "yaml";
 
-export function ResourceCreator({ open, onClose, context, resourceType, namespace }: ResourceCreatorProps) {
+export function ResourceCreator({ open, onClose, context, resourceType, namespace, crd, parentKind, onCreated }: ResourceCreatorProps) {
   const tpl = RESOURCE_TEMPLATE[resourceType];
-  const Form = CREATE_FORM[resourceType];
+  const MeshForm = crd ? MESH_CREATE_FORM[crd.name] : undefined;
+  // A creator over a custom resource list never takes a built-in kind's form.
+  const Form = crd ? undefined : CREATE_FORM[resourceType];
+  const hasForm = !!Form || !!MeshForm;
   // "all" isn't a real namespace to create into — fall back to "default"
   // (every real cluster has one) for template interpolation and form prefill.
   const effectiveNs = namespace === "all" ? "default" : namespace;
 
-  const [mode, setMode] = useState<Mode>(Form ? "form" : "yaml");
+  const [mode, setMode] = useState<Mode>(hasForm ? "form" : "yaml");
   const [yaml, setYaml] = useState("");
   const [yamlDirty, setYamlDirty] = useState(false);
   const [formYaml, setFormYaml] = useState("");
@@ -41,6 +56,10 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
   const identity = useClusterIdentity(context);
   const gate = useWriteGate(context, open);
   const isTopmost = useModalLayer(open);
+  // The picker's "all" is not a namespace to ask about: the check fails open there, like the list's New button.
+  const crPerm = useCustomResourcePermissions(context, crd ?? null, namespace);
+  // Only for a guided form: the blank YAML editor can hold any kind in any namespace.
+  const createDenied = crd && MeshForm && !crPerm.canCreate ? crDeniedReason("create", crd.plural, crd.scope === "Cluster" || namespace === "all" ? "" : namespace) : undefined;
 
   // Stable across re-renders — required so each form's own reporting
   // useEffect (registry.ts's frozen contract) can safely list only its own
@@ -50,9 +69,13 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
     setFormValid(valid);
   }, []);
 
+  // The close after a success: cleared on reopen, so it can't close a creator the user just opened again.
+  const closeTimer = useRef<number>();
+
   useEffect(() => {
+    window.clearTimeout(closeTimer.current);
     if (open) {
-      setMode(Form ? "form" : "yaml");
+      setMode(hasForm ? "form" : "yaml");
       setYaml(tpl ? tpl.yaml(effectiveNs) : "");
       setYamlDirty(false);
       // The modal container itself never unmounts (App.tsx renders it
@@ -66,7 +89,7 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
     // resourceType/namespace included so re-opening after a page switch
     // reseeds from the new page's template rather than the previous one.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, resourceType, namespace]);
+  }, [open, resourceType, namespace, crd?.name]);
 
   useEffect(() => {
     if (!open) return;
@@ -83,7 +106,7 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
 
   // Read-only blocks both buttons (the backstop refuses a dry run too); the typed guardrail
   // gates only the real create.
-  const canSubmit = (mode === "form" ? formValid : yaml.trim().length > 0) && !gate.readOnly;
+  const canSubmit = (mode === "form" ? formValid : yaml.trim().length > 0) && !gate.readOnly && !createDenied;
   const canApply = canSubmit && gate.typedOk;
 
   // R7: the ONLY place that decides what YAML submit sends — form mode
@@ -97,6 +120,7 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
   };
 
   const submit = async (dryRun: boolean) => {
+    const submittedFromForm = mode === "form";
     setStatus(null);
     setLoading(true);
     try {
@@ -121,7 +145,11 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
       if (!dryRun) {
         const key = resourceType === "ns" ? "namespaces" : RESOURCE_QUERY_KEY[resourceType];
         if (key) qc.invalidateQueries({ queryKey: [key, context] });
-        setTimeout(() => onClose(), 2000);
+        if (submittedFromForm) {
+          const created = result.match(/^[^/]+\/([^ ]+) created$/);
+          if (created) onCreated?.(created[1]);
+        }
+        closeTimer.current = window.setTimeout(() => onClose(), 2000);
       }
     } catch (e) {
       setStatus({ msg: (e as any)?.message ?? String(e), ok: false });
@@ -130,7 +158,7 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
     }
   };
 
-  const title = `New ${tpl?.kind ?? "Resource"}`;
+  const title = `New ${MeshForm && crd ? meshKindLabel(crd.group, crd.kind) : (tpl?.kind ?? "Resource")}`;
 
   return (
     <div
@@ -154,7 +182,7 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
             <span className="text-[13px] font-semibold text-ink whitespace-nowrap shrink-0">{title}</span>
           </div>
           <div className="flex items-center gap-2">
-            {Form && (
+            {hasForm && (
               <div className="flex items-center rounded-lg ring-1 ring-edge overflow-hidden">
                 <button
                   onClick={() => setMode("form")}
@@ -183,8 +211,21 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
         </div>
 
         <div className="p-4 max-h-[70vh] overflow-y-auto">
-          {mode === "form" && Form ? (
-            <Form context={context} namespace={effectiveNs} onChange={handleFormChange} />
+          {mode === "form" && MeshForm && crd ? (
+            <MeshForm
+              context={context}
+              namespace={namespace === "all" ? "" : namespace}
+              apiVersion={`${crd.group}/${crdReadVersion(crd)}`}
+              onChange={handleFormChange}
+            />
+          ) : mode === "form" && Form ? (
+            <Form
+              key={`${open ? "open" : "closed"}:${parentKind ?? "Gateway"}`}
+              context={context}
+              namespace={effectiveNs}
+              onChange={handleFormChange}
+              parentKind={parentKind}
+            />
           ) : (
             <textarea
               value={yaml}
@@ -205,6 +246,9 @@ export function ResourceCreator({ open, onClose, context, resourceType, namespac
         </div>
 
         <div className="px-4 pt-3 border-t border-edge">
+          {createDenied && (
+            <p role="status" className="text-[11.5px] text-mute mb-2">{createDenied}</p>
+          )}
           <GuardrailBlock gate={gate} equivalent={createFromFileEquiv({ context })} />
         </div>
         <div className="flex items-center justify-end gap-2 px-4 py-3">

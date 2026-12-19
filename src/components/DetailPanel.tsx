@@ -1505,8 +1505,6 @@ export function DetailPanel({ pod, context, onClose, onNavigate, podsList, onOpe
                         name={pod.name}
                         kindLabel="Pod"
                         yaml={editContent}
-                        hasForm={false}
-                        onOpenForm={() => {}}
                         onClose={() => setConfirmSave(false)}
                         onSaved={() => { setConfirmSave(false); setEditMode(false); }}
                       />

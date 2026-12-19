@@ -1,15 +1,22 @@
-import { ArrowUpRight } from "lucide-react";
+import { Plus, Route } from "lucide-react";
+import type { CRD, PresenceState } from "../../types/k8s";
 import { useHttpRoutes } from "../../hooks/useResources";
 import { isMeshRoute } from "../../utils/mesh";
 import { isForbidden } from "../../utils/viewState";
-import { BUTTON, CardSection, FOCUS } from "./MeshParts";
+import { useClusterIdentity } from "../../utils/clusterIdentity";
+import { disabledAttrs, READ_ONLY_REASON_SHORT } from "../../utils/guardrails";
+import { MetricCard } from "../ClusterOverview";
+import { FOCUS } from "./MeshParts";
 
 /**
  * The number of mesh routes in the cluster: Gateway API HTTPRoutes whose parent is a Service (the GAMMA pattern). It reads
  * the HTTPRoutes list across all namespaces (the same query the HTTPRoutes view uses), so the TopBar refresh keeps it current.
+ * `visible` false (a kind page behind the Overview) turns the query off, so a hidden page adds no request.
  */
-export function useMeshRouteCount(context: string) {
-  const q = useHttpRoutes(context, "all");
+export function useMeshRouteCount(context: string, gatewayApi?: PresenceState, visible = true) {
+  // A cluster that does not serve the Gateway API has no HTTPRoutes to list: the query is skipped. (`useHttpRoutes` is
+  // disabled for an empty context, which is how it is turned off without a parameter of its own.)
+  const q = useHttpRoutes(gatewayApi === "absent" || !visible ? "" : context, "all");
   return { q, count: q.data ? q.data.filter(isMeshRoute).length : null };
 }
 
@@ -20,37 +27,69 @@ export function routeCountError(q: { error: Error | null }): { forbidden: boolea
 }
 
 /**
- * The Mesh routes card on a mesh page. Per-mesh attribution is a named skip (the controller names are not verified),
- * so the sentence says the cluster-wide count and that Garita can't tell which mesh handles them.
+ * The Mesh routes card of a mesh page's summary strip. Per-mesh attribution is a named skip (the controller names are not
+ * verified), so the card says the cluster-wide count and that Garita can't tell which mesh handles them. Show and
+ * New mesh route… exist only when the page has the Gateway API HTTPRoute kind (`routesCrd`); both stay on the page.
  */
-export function MeshRoutesCard({ context, onOpenRoutes }: { context: string; onOpenRoutes: () => void }) {
-  const { q, count } = useMeshRouteCount(context);
+export function MeshRoutesCard({ context, gatewayApi, visible, routesCrd, onShow, onNewRoute }: {
+  context: string;
+  /** The detection state of the Gateway API row ("gamma"). Absent: nothing is listed and no route can be created. */
+  gatewayApi?: PresenceState;
+  visible?: boolean;
+  /** The CRD of the page's HTTPRoute kind, or undefined when the page has none. */
+  routesCrd?: CRD;
+  /** Show: picks the HTTPRoute kind. */
+  onShow?: (crd: CRD) => void;
+  /** New mesh route…: the HTTPRoute creator with Service (mesh) preselected. */
+  onNewRoute?: (crd: CRD) => void;
+}) {
+  const { q, count } = useMeshRouteCount(context, gatewayApi, visible);
+  const identity = useClusterIdentity(context);
+  const newReason = identity.readOnly ? READ_ONLY_REASON_SHORT : undefined;
   const err = routeCountError(q);
-  let body: React.ReactNode;
-  if (count === null) {
-    body = !q.isError ? (
-      <p className="text-[12px] text-mute">Counting mesh routes…</p>
+  let sub: React.ReactNode;
+  if (gatewayApi === "absent") {
+    sub = <span className="text-mute">The Gateway API isn't served by this cluster, so there are no mesh routes.</span>;
+  } else if (count === null) {
+    sub = !q.isError ? (
+      <span className="text-mute">Counting mesh routes…</span>
     ) : err.forbidden ? (
-      <p className="text-[12px] text-mute">You don't have access to list HTTPRoutes in this cluster.</p>
+      <span className="text-mute">You don't have access to list HTTPRoutes in this cluster.</span>
     ) : (
-      <div role="alert" className="flex flex-col items-start gap-2">
-        <p className="text-[12px] text-ink">Couldn't count mesh routes.</p>
-        <p className="mono text-[11px] text-mute whitespace-pre-wrap break-words">{err.message}</p>
-        <button type="button" onClick={() => void q.refetch()} className={BUTTON}>Retry</button>
-      </div>
+      <span role="alert" className="flex flex-col items-start gap-1 text-mute">
+        <span>Couldn't count mesh routes.</span>
+        <span className="mono text-[11px] whitespace-pre-wrap break-words">{err.message}</span>
+        <button type="button" onClick={() => void q.refetch()} className={`rounded-sm text-accent hover:underline ${FOCUS}`}>Retry</button>
+      </span>
     );
   } else {
-    body = (
-      <div className="flex items-center gap-3">
-        <p className="flex-1 text-[12px] text-ink">
-          {count === 1 ? "1 route in this cluster has a Service parent." : `${count} routes in this cluster have a Service parent.`}{" "}
-          <span className="text-mute">Garita can't tell which mesh handles {count === 1 ? "it" : "them"}.</span>
-        </p>
-        <button type="button" onClick={onOpenRoutes} className={`inline-flex items-center gap-1.5 shrink-0 h-8 px-3 rounded-md ring-1 ring-edge text-[12px] text-mute hover:text-ink ${FOCUS}`}>
-          Open in HTTPRoutes <ArrowUpRight size={12} aria-hidden />
-        </button>
-      </div>
+    sub = (
+      <span className="flex flex-col items-start gap-1 text-mute">
+        <span>{count === 1 ? "Route with a Service parent." : "Routes with a Service parent."} Garita can't tell which mesh handles {count === 1 ? "it" : "them"}.</span>
+        {routesCrd && (
+          <span className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={() => onShow?.(routesCrd)} className={`rounded-sm text-accent hover:underline ${FOCUS}`}>Show</button>
+            <button
+              type="button"
+              onClick={() => { if (newReason) return; onNewRoute?.(routesCrd); }}
+              {...disabledAttrs(newReason)}
+              className={`inline-flex items-center gap-1 rounded-sm text-accent hover:underline ${FOCUS} ${newReason ? "opacity-50 cursor-not-allowed" : ""}`}
+            >
+              <Plus size={12} aria-hidden /> New mesh route…
+            </button>
+            {newReason && <span>{newReason}</span>}
+          </span>
+        )}
+      </span>
     );
   }
-  return <CardSection title="Mesh routes">{body}</CardSection>;
+  return (
+    <MetricCard
+      icon={<Route size={13} />}
+      label="Mesh routes"
+      value={count === null ? "–" : String(count)}
+      unit={count === null ? "" : "in all namespaces"}
+      sub={sub}
+    />
+  );
 }

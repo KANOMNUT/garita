@@ -3,14 +3,15 @@ import {
   Layers, Package, PackageMinus, List, Clock, Briefcase, Network, Globe,
   FileCode, Lock, Database, Server, Activity, TrendingUp, Puzzle, ShieldAlert, GitBranch,
   ShieldCheck, Boxes, FolderGit2, X, RefreshCw, RefreshCcw, GitMerge,
-  Waypoints, Split, Copy, Webhook, Camera, FolderTree, ArrowLeft,
+  Waypoints, Split, Copy, Webhook, Camera, FolderTree, ArrowLeft, Plus,
 } from "lucide-react";
 import { GenericResourceTable, type Column } from "./GenericResourceTable";
 import { ConfirmModal } from "./ConfirmModal";
 import { PropagationPicker, deleteLabelFor, propagationDependents, usePropagationState } from "./PropagationPicker";
 import { useClusterIdentity } from "../utils/clusterIdentity";
 import { argoBulkRefreshEquiv, argoBulkSyncEquiv, deleteEquiv, helmUninstallEquiv } from "../utils/kubectlEquiv";
-import { checkBulk, disabledAttrs, pickDisabledReason } from "../utils/guardrails";
+import { checkBulk, disabledAttrs, pickDisabledReason, READ_ONLY_REASON_SHORT } from "../utils/guardrails";
+import { MESH_CREATE_FORM } from "./create/registry";
 import { relativeFromIso, expiryState } from "../utils/expiry";
 import { rangeSelect, shownRows, type SortState } from "../utils/tableRows";
 import { nodePool, nodeZone, nodeInstanceType, type LabelHit } from "../utils/nodeLabels";
@@ -47,7 +48,6 @@ import { argoHealthPill, argoSyncPill, type ArgoPill } from "../utils/argoStatus
 import { chipLabels, deletingFor, isTerminating, namespaceDeleteReason } from "../utils/namespaces";
 import { crDeniedReason, crdInstancesReason, crdReadVersion, loadCrdGrouping, saveCrdGrouping } from "../utils/crds";
 import { filterRoutes, meshKindLabel, type RouteFilter } from "../utils/mesh";
-import { MESH_PAGES, type MeshKindOrigin } from "../utils/resourceQueryKey";
 
 interface ViewProps { context: string; namespace: string; search?: string; selectedKey?: string | null; }
 
@@ -3250,20 +3250,21 @@ const crdInstanceColumns: Column<CRDResource>[] = [
   { id: "age",  header: "Age",       width: 80, sortable: true, sortValue: (r) => parseAge(r.age), cell: (r) => <Dim t={r.age} /> },
 ];
 
-export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, namespace, search, origin = null, onBack, selectedKey, onSelect, onRequestDelete }: {
+export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, namespace, search, onBack, selectedKey, onSelect, onRequestDelete, onCreate }: {
   context: string; crd: CRD; namespace: string; search?: string;
-  /** The mesh page this list was opened from (service mesh, v2.5.0): the back button then names that page. Null: the CRDs page. */
-  origin?: MeshKindOrigin | null;
-  /** "All CRDs" (or the origin page): back to where the list was opened from. */
-  onBack: () => void;
+  /** "All CRDs": back to the CRDs page. Absent on a mesh page, which is the list's own frame and has nothing to go back to. */
+  onBack?: () => void;
   /** `${namespace}/${name}` of the object whose panel is open. */
   selectedKey?: string | null;
   /** A row click: open that object's panel. */
   onSelect?: (r: CRDResource) => void;
   /** The row trash: ask the host to open the delete confirm for this object. */
   onRequestDelete: (r: CRDResource) => void;
+  /** New {Kind}: open the creator for this CRD. Offered only when the kind has a guided form (MESH_CREATE_FORM). */
+  onCreate?: () => void;
 }) {
   const { data = [], isLoading, error, refetch } = useCRDResources(context, crd, true, namespace);
+  const identity = useClusterIdentity(context);
   // A cluster-scoped CRD's objects have no namespace, so the column would show a dash on every row.
   const columns = useMemo(
     () => (crd.scope === "Cluster" ? crdInstanceColumns.filter((c) => c.id !== "ns") : crdInstanceColumns),
@@ -3273,7 +3274,11 @@ export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, nam
   const perm = useCustomResourcePermissions(context, crd, namespace);
   // Istio's Gateway and Linkerd's HTTPRoute must never read as the Gateway API kinds (the delete labels especially).
   const label = meshKindLabel(crd.group, crd.kind);
-  const backLabel = origin ? MESH_PAGES[origin].label : "All CRDs";
+  // New {Kind}: disabled, never hidden; the reason is visible text, read-only first, then an explicit RBAC denial.
+  const newReason = identity.readOnly
+    ? READ_ONLY_REASON_SHORT
+    : perm.canCreate ? undefined : crDeniedReason("create", crd.plural, crd.scope === "Cluster" || namespace === "all" ? "" : namespace);
+  const canNew = !!onCreate && !!MESH_CREATE_FORM[crd.name];
   return (
     <GenericResourceTable context={context} columns={columns} data={data} isLoading={isLoading}
       error={error} onRetry={refetch} keyFn={(r) => `${r.namespace}/${r.name}`} search={search}
@@ -3282,18 +3287,32 @@ export const CRDInstanceView = memo(function CRDInstanceView({ context, crd, nam
       deleteLabel={(r) => `Delete ${label} ${r.name}${r.namespace ? ` in namespace ${r.namespace}` : ""}`}
       deleteReason={(r) => perm.canDelete ? undefined : crDeniedReason("delete", crd.plural, crd.scope === "Cluster" ? "" : r.namespace)}
       title={label} count={data.length}
+      extra={canNew ? (
+        <div className="flex items-center gap-2">
+          {newReason && <span className="text-[10.5px] text-mute">{newReason}</span>}
+          <button
+            type="button"
+            onClick={() => { if (newReason) return; onCreate?.(); }}
+            {...disabledAttrs(newReason)}
+            className={`inline-flex items-center gap-1 h-6 px-2 rounded-sm bg-accent/20 ring-1 ring-accent/30 text-[11px] text-accent hover:bg-accent/30 outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70 ${newReason ? "opacity-50 cursor-not-allowed" : ""}`}
+          >
+            <Plus size={12} aria-hidden /> New {label}
+          </button>
+        </div>
+      ) : undefined}
       extraLeft={(
         <>
           <span className="mono text-[11px] text-mute truncate">{crd.group}/{crdReadVersion(crd)}</span>
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label={origin ? `Back to ${backLabel}` : undefined}
-            className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-sm text-[10.5px] font-medium ring-1 ring-edge text-mute hover:text-ink hover:bg-surface-tint/4 transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70"
-          >
-            <ArrowLeft size={11} aria-hidden />
-            {backLabel}
-          </button>
+          {onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1 shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-sm text-[10.5px] font-medium ring-1 ring-edge text-mute hover:text-ink hover:bg-surface-tint/4 transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70"
+            >
+              <ArrowLeft size={11} aria-hidden />
+              All CRDs
+            </button>
+          )}
         </>
       )}
       emptyIcon={<Boxes size={32} />} emptyText={`No ${label} resources found`} />

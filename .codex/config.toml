@@ -1,0 +1,9 @@
+# Codex reads the same instructions as Claude Code. There is no AGENTS.md on purpose: it would win over CLAUDE.md.
+project_doc_fallback_filenames = ["CLAUDE.md"]
+project_doc_max_bytes = 65536 # the default, 32 KiB, would cut CLAUDE.md
+
+[shell_environment_policy]
+inherit = "core"
+
+[shell_environment_policy.set]
+RTK_SUPPRESS_HOOK_WARNING = "1"

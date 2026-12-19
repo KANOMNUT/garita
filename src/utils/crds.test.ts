@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   CRD_NOT_ESTABLISHED_REASON, CRD_NO_SERVED_VERSION_REASON,
-  crDeniedReason, crdInstancesReason, crdKubectlNoun, crdReadVersion, crdRef, loadCrdGrouping, sameCustomResource, saveCrdGrouping,
+  crDeniedReason, crYamlReplaceReason, crdInstancesReason, crdKubectlNoun, crdReadVersion, crdRef, loadCrdGrouping, sameCustomResource, saveCrdGrouping,
 } from "./crds";
 import { deleteEquiv } from "./kubectlEquiv";
 import type { CRD, CustomResourceSelection } from "../types/k8s";
@@ -133,6 +133,10 @@ describe("crDeniedReason", () => {
     expect(crDeniedReason("delete", "widgets", "ns1")).toBe("You don't have permission to delete widgets in namespace ns1.");
     expect(crDeniedReason("update", "widgets", "ns1")).toBe("You don't have permission to update widgets in namespace ns1.");
   });
+  it("names the create verb", () => {
+    expect(crDeniedReason("create", "virtualservices", "shop")).toBe("You don't have permission to create virtualservices in namespace shop.");
+    expect(crDeniedReason("create", "clusterwidgets", "")).toBe("You don't have permission to create clusterwidgets in this cluster.");
+  });
   it("says this cluster for an empty namespace", () => {
     expect(crDeniedReason("delete", "clusterwidgets", "")).toBe("You don't have permission to delete clusterwidgets in this cluster.");
     expect(crDeniedReason("update", "clusterwidgets", "")).toBe("You don't have permission to update clusterwidgets in this cluster.");
@@ -155,5 +159,15 @@ describe("sameCustomResource", () => {
   it("treats a cluster-scoped object (empty namespace) as its own identity", () => {
     expect(sameCustomResource(sel({ ns: "" }), sel({ ns: "" }))).toBe(true);
     expect(sameCustomResource(sel({ ns: "" }), sel({ ns: "ns1" }))).toBe(false);
+  });
+});
+
+describe("crYamlReplaceReason", () => {
+  it("blocks the YAML replace of an ArgoCD Application only", () => {
+    expect(crYamlReplaceReason({ name: "applications.argoproj.io" })).toBe(
+      "ArgoCD Applications are edited from the ArgoCD view. A YAML replace would rewrite their sync operation and status.",
+    );
+    expect(crYamlReplaceReason({ name: "appprojects.argoproj.io" })).toBeUndefined();
+    expect(crYamlReplaceReason({ name: "applications.example.io" })).toBeUndefined();
   });
 });

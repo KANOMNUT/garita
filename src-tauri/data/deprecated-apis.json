@@ -1,5 +1,5 @@
 {
-  "covers_up_to": "1.37",
+  "covers_up_to": "1.38",
   "entries": [
     { "group": "extensions", "version": "v1beta1", "kind": "Ingress", "deprecated_in": "1.14", "removed_in": "1.22", "replacement": "networking.k8s.io/v1" },
     { "group": "extensions", "version": "v1beta1", "kind": "Deployment", "deprecated_in": "1.9", "removed_in": "1.16", "replacement": "apps/v1" },
@@ -43,6 +43,10 @@
     { "group": "flowcontrol.apiserver.k8s.io", "version": "v1beta2", "kind": "PriorityLevelConfiguration", "deprecated_in": "1.26", "removed_in": "1.29", "replacement": "flowcontrol.apiserver.k8s.io/v1" },
     { "group": "flowcontrol.apiserver.k8s.io", "version": "v1beta3", "kind": "FlowSchema", "deprecated_in": "1.29", "removed_in": "1.32", "replacement": "flowcontrol.apiserver.k8s.io/v1" },
     { "group": "flowcontrol.apiserver.k8s.io", "version": "v1beta3", "kind": "PriorityLevelConfiguration", "deprecated_in": "1.29", "removed_in": "1.32", "replacement": "flowcontrol.apiserver.k8s.io/v1" },
-    { "group": "storage.k8s.io", "version": "v1beta1", "kind": "CSIStorageCapacity", "deprecated_in": "1.24", "removed_in": "1.27", "replacement": "storage.k8s.io/v1" }
+    { "group": "storage.k8s.io", "version": "v1beta1", "kind": "CSIStorageCapacity", "deprecated_in": "1.24", "removed_in": "1.27", "replacement": "storage.k8s.io/v1" },
+    { "group": "resource.k8s.io", "version": "v1beta1", "kind": "DeviceClass", "deprecated_in": "1.35", "removed_in": "1.38", "replacement": "resource.k8s.io/v1" },
+    { "group": "resource.k8s.io", "version": "v1beta1", "kind": "ResourceClaim", "deprecated_in": "1.35", "removed_in": "1.38", "replacement": "resource.k8s.io/v1" },
+    { "group": "resource.k8s.io", "version": "v1beta1", "kind": "ResourceClaimTemplate", "deprecated_in": "1.35", "removed_in": "1.38", "replacement": "resource.k8s.io/v1" },
+    { "group": "resource.k8s.io", "version": "v1beta1", "kind": "ResourceSlice", "deprecated_in": "1.35", "removed_in": "1.38", "replacement": "resource.k8s.io/v1" }
   ]
 }

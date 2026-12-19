@@ -61,6 +61,7 @@ import { KEYVALUE_EDIT_FORMS } from "./forms/keyvalue";
 import { STORAGE_EDIT_FORMS } from "./forms/storage";
 import { RBAC_EDIT_FORMS } from "./forms/rbac";
 import { GITOPS_EDIT_FORMS } from "./forms/gitops";
+import { DestinationRuleEditForm, PeerAuthenticationEditForm, VirtualServiceEditForm } from "./forms/mesh";
 
 export interface EditFormProps {
   context: string;
@@ -75,6 +76,16 @@ export interface EditFormProps {
 }
 
 export type EditForm = (props: EditFormProps) => JSX.Element;
+
+/**
+ * Guided edit forms for custom resources (v2.6.0), keyed by CRD name (`<plural>.<group>`). Shown from both origins (a mesh
+ * page and the CRDs page); the host reads the object with get_custom_resource_json and writes with patch_custom_resource.
+ */
+export const MESH_EDIT_FORM: Record<string, EditForm> = {
+  "destinationrules.networking.istio.io": DestinationRuleEditForm,
+  "peerauthentications.security.istio.io": PeerAuthenticationEditForm,
+  "virtualservices.networking.istio.io": VirtualServiceEditForm,
+};
 
 export const EDIT_FORM: Partial<Record<ResourceType, EditForm>> = {
   ...WORKLOAD_EDIT_FORMS,

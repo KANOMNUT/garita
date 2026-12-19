@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUpRight, Boxes, Save, Trash2, X } from "lucide-react";
+import { ArrowUpRight, Boxes, Pencil, Save, Trash2, X } from "lucide-react";
 import { useResizablePanel } from "../hooks/useResizablePanel";
 import { useCopyFeedback } from "../hooks/useCopyFeedback";
 import {
@@ -7,7 +7,7 @@ import {
 } from "../hooks/useResources";
 import type { CRD, CRDResource, CustomResourceDetail, ResourceType } from "../types/k8s";
 import { useClusterIdentity } from "../utils/clusterIdentity";
-import { crDeniedReason } from "../utils/crds";
+import { crDeniedReason, crYamlReplaceReason } from "../utils/crds";
 import { meshKindLabel } from "../utils/mesh";
 import { disabledAttrs, pickDisabledReason } from "../utils/guardrails";
 import { isForbidden } from "../utils/viewState";
@@ -19,6 +19,8 @@ import { NeatChip, NeatNote } from "./NeatYaml";
 import { KV, resolveManagedBy } from "./ResourceDetailPanel";
 import { YamlFind } from "./YamlFind";
 import { YamlSaveGate } from "./YamlSaveGate";
+import { ResourceEditor } from "./edit/ResourceEditor";
+import { MESH_EDIT_FORM } from "./edit/registry";
 
 // The panel of one custom resource (an object of a CRD), v2.4.1: Overview, Summary, Events and YAML, plus the two writes,
 // a YAML edit through the Review and save gate and a delete (the host owns the delete confirm).
@@ -53,6 +55,7 @@ function Skeleton({ rows }: { rows: number }) {
 
 function Overview({ crd, detail }: { crd: CRD; detail: CustomResourceDetail }) {
   const clusterScoped = crd.scope === "Cluster";
+  const summary = detail.configuration_summary;
   return (
     <>
       <KV k="Kind" v={detail.kind} />
@@ -75,6 +78,21 @@ function Overview({ crd, detail }: { crd: CRD; detail: CustomResourceDetail }) {
       )}
       <KV k="Finalizers" wrap v={detail.finalizers.length > 0 ? detail.finalizers.join(", ") : "None"} />
       {detail.deletion_timestamp && <KV k="Deletion requested" v={detail.deletion_timestamp} />}
+      {summary && summary.fields.length > 0 && (
+        <section className="mt-3 border-t border-edge pt-3" aria-label="Configuration">
+          <h4 className="text-[11px] uppercase tracking-wider text-mute mb-1">Configuration</h4>
+          <p className="text-[10.5px] text-mute mb-2">Saved settings only; this does not show live traffic or effective policy.</p>
+          {summary.fields.map((field) => (
+            // Not KV: one line per value, broken between words, so a weight of 80 never reads as 8 at a line end.
+            <div key={field.label} className="flex items-start gap-3 py-1.5 border-b border-edge-raw/60 last:border-b-0">
+              <span className="text-[11px] text-mute w-[110px] shrink-0">{field.label}</span>
+              <ul className="mono min-w-0 space-y-0.5 text-[12px] text-ink break-words">
+                {field.values.map((value, i) => <li key={i}>{value}</li>)}
+              </ul>
+            </div>
+          ))}
+        </section>
+      )}
     </>
   );
 }
@@ -168,6 +186,9 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
   const perm = useCustomResourcePermissions(context, crd, item.namespace);
   const { width, startResize } = useResizablePanel("detail-panel-width");
   const [tab, setTab] = useState<Tab>("Overview");
+  // The guided edit (v2.6.0): only kinds with a form in MESH_EDIT_FORM get the header pencil.
+  const [showEditor, setShowEditor] = useState(false);
+  const hasForm = !!MESH_EDIT_FORM[crd.name];
   const namespaced = crd.scope !== "Cluster";
   // The display name of the kind: Istio's Gateway and Linkerd's HTTPRoute are told apart from the Gateway API kinds. Data calls keep `crd.kind`.
   const kindName = meshKindLabel(crd.group, crd.kind);
@@ -203,18 +224,26 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
 
   // DISABLE-PRECEDENCE: read-only first, then an explicit RBAC denial. The controls stay present and focusable (never hidden);
   // their click bails out. Edit has a third, "capability" reason: no YAML to edit yet, or the load failed.
-  const updateReason = pickDisabledReason({
+  // The form pencil asks `patch`: its save is a PATCH, the YAML save is a PUT.
+  const formReason = pickDisabledReason({
     readOnly: identity.readOnly,
-    rbac: perm.canUpdate ? undefined : crDeniedReason("update", crd.plural, item.namespace),
+    rbac: perm.canPatch ? undefined : crDeniedReason("update", crd.plural, item.namespace),
   });
   const deleteReason = pickDisabledReason({
     readOnly: identity.readOnly,
     rbac: perm.canDelete ? undefined : crDeniedReason("delete", crd.plural, item.namespace),
   });
+  // An ArgoCD Application is never replaced from here (U-K1-2): the YAML edit, Review & save and ⌘S read this reason, after read-only and RBAC.
+  const replaceReason = crYamlReplaceReason(crd);
+  const saveReason = pickDisabledReason({
+    readOnly: identity.readOnly,
+    rbac: perm.canUpdate ? undefined : crDeniedReason("update", crd.plural, item.namespace),
+    capability: replaceReason,
+  });
   const editReason = pickDisabledReason({
     readOnly: identity.readOnly,
     rbac: perm.canUpdate ? undefined : crDeniedReason("update", crd.plural, item.namespace),
-    capability: yamlQ.isLoading ? "The YAML is still loading." : yamlQ.isError ? "The YAML didn't load." : undefined,
+    capability: replaceReason ?? (yamlQ.isLoading ? "The YAML is still loading." : yamlQ.isError ? "The YAML didn't load." : undefined),
   });
 
   // What Overview and Summary show instead of the object: loading, gone, no access, or a failure.
@@ -270,6 +299,18 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
               </div>
             )}
           </div>
+          {hasForm && (
+            <button
+              type="button"
+              onClick={() => { if (formReason) return; setShowEditor(true); }}
+              aria-label={`Edit ${kindName} ${item.name} with a form`}
+              title={`Edit ${kindName} ${item.name} with a form`}
+              {...disabledAttrs(formReason)}
+              className={`h-7 w-7 -mr-1 rounded-md hover:bg-accent/10 text-mute hover:text-accent flex items-center justify-center transition-colors ${FOCUS_RING} ${formReason ? "opacity-30 cursor-not-allowed" : ""}`}
+            >
+              <Pencil size={14} aria-hidden />
+            </button>
+          )}
           {onRequestDelete && (
             <button
               type="button"
@@ -368,7 +409,7 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
                     // ⌘S / Ctrl+S opens the review gate; it never saves by itself.
                     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
                       e.preventDefault();
-                      if (!updateReason) setConfirmSave(true);
+                      if (!saveReason) setConfirmSave(true);
                     }
                   },
                 } : null}
@@ -388,9 +429,9 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
                       </button>
                       <button
                         type="button"
-                        onClick={() => { if (updateReason) return; setConfirmSave(true); }}
-                        {...disabledAttrs(updateReason)}
-                        className={`h-6 px-2 rounded-sm bg-accent/20 ring-1 ring-accent/30 text-[10.5px] text-accent hover:bg-accent/30 flex items-center gap-1.5 ${FOCUS_RING} ${updateReason ? "opacity-50 cursor-not-allowed" : ""}`}
+                        onClick={() => { if (saveReason) return; setConfirmSave(true); }}
+                        {...disabledAttrs(saveReason)}
+                        className={`h-6 px-2 rounded-sm bg-accent/20 ring-1 ring-accent/30 text-[10.5px] text-accent hover:bg-accent/30 flex items-center gap-1.5 ${FOCUS_RING} ${saveReason ? "opacity-50 cursor-not-allowed" : ""}`}
                       >
                         <Save size={12} aria-hidden /> Review &amp; save…
                       </button>
@@ -403,8 +444,6 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
                         name={item.name}
                         kindLabel={kindName}
                         yaml={editContent}
-                        hasForm={false}
-                        onOpenForm={() => {}}
                         onClose={() => setConfirmSave(false)}
                         onSaved={() => { setConfirmSave(false); setEditMode(false); }}
                       />
@@ -454,6 +493,18 @@ export function CustomResourcePanel({ context, crd, item, onClose, onNavigate, o
           </div>
         )}
       </div>
+      {hasForm && (
+        <ResourceEditor
+          open={showEditor}
+          onClose={() => setShowEditor(false)}
+          context={context}
+          namespace={item.namespace}
+          resourceType="crd-instances"
+          name={item.name}
+          kindLabel={kindName}
+          crd={crd}
+        />
+      )}
     </aside>
   );
 }

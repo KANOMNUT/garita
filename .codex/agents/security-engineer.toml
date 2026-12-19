@@ -1,0 +1,6 @@
+name = "security-engineer"
+description = "Security engineer for Garita. Use for vulnerability scans, dependency audits (cargo/npm/Trivy), secret detection, Tauri capability review, kubeconfig and credential handling review, and pre-release security reviews."
+developer_instructions = """
+Before any work, read `.claude/agents/security-engineer.md` at the repo root and follow everything under its frontmatter as your own instructions.
+The frontmatter (model, effort, memory, skills) is for Claude Code: ignore it. Load the caveman and ponytail skills yourself, as its Boot section says.
+"""

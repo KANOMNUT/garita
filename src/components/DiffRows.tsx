@@ -11,7 +11,6 @@ const GLYPH: Record<DiffState, string> = {
   changed: "~",
   replaced: "⇄",
   unchanged: " ",
-  dropped: "−",
 };
 const WORD: Record<DiffState, string> = {
   added: "added",
@@ -19,7 +18,6 @@ const WORD: Record<DiffState, string> = {
   changed: "changed",
   replaced: "replaced",
   unchanged: "unchanged",
-  dropped: "dropped by schema",
 };
 const ROLE: Record<DiffState, string> = {
   added: "text-ok",
@@ -27,7 +25,6 @@ const ROLE: Record<DiffState, string> = {
   changed: "text-warn",
   replaced: "text-orange",
   unchanged: "text-dim",
-  dropped: "text-bad",
 };
 const TINT: Record<DiffState, string> = {
   added: "bg-ok/6",
@@ -35,7 +32,6 @@ const TINT: Record<DiffState, string> = {
   changed: "bg-warn/6",
   replaced: "bg-orange/6",
   unchanged: "",
-  dropped: "bg-bad/6",
 };
 
 const LONG_VALUE = 120;
@@ -117,9 +113,7 @@ const Row = memo(function Row({ row, insideDefaultOpen }: { row: DiffRow; inside
         <span className={`mono w-3 shrink-0 text-center ${ROLE[row.state]}`} aria-hidden>{GLYPH[row.state]}</span>
         <div className="min-w-0 flex-1 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
           <span className="mono text-ink/90 break-all">{row.path}</span>
-          {row.state === "dropped" ? (
-            <span className="mono text-[10.5px] text-bad">(dropped by schema)</span>
-          ) : row.state === "unchanged" ? (
+          {row.state === "unchanged" ? (
             <span className="mono text-dim"><Value text={row.to ?? row.from} /></span>
           ) : (
             <span className="mono text-mute min-w-0">

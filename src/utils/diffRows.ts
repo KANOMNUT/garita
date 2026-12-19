@@ -7,7 +7,7 @@
 // what a write does. The one amendment (D3-1) is a READING AID on a replaced row —
 // `inside`, "For reading only. <product> writes the whole array." — never a row state.
 
-export type DiffState = "added" | "removed" | "changed" | "replaced" | "unchanged" | "dropped";
+export type DiffState = "added" | "removed" | "changed" | "replaced" | "unchanged";
 
 /** "secret": Secret data/stringData, never revealable here (#33 owns reveal). "credential": a Helm value whose key looks like one. */
 export type MaskKind = "secret" | "credential";
@@ -358,103 +358,9 @@ export function parentPath(path: string): string {
   return i <= 0 ? "" : path.slice(0, i);
 }
 
-// ─── #10: dropped-by-schema ──────────────────────────────────────────────────
-// `dropped_paths` (Rust) lists fields present in the RAW live object that the typed
-// k8s-openapi round trip loses. The dry-run `result` is that typed round trip, so each
-// dropped field also shows up as a `removed` row (or inside a `replaced` array). Strip
-// them from the live side BEFORE diffing, so the only differences left are real ones,
-// then render the dropped list itself as `dropped` rows.
-
-const DELETED = Symbol("deleted");
-
-function tokenizeAt(node: unknown, rest: string): { key: string | number; after: string } | null {
-  if (rest.startsWith("[")) {
-    const m = /^\[(\d+)\]/.exec(rest);
-    if (!m || !Array.isArray(node)) return null;
-    return { key: Number(m[1]), after: rest.slice(m[0].length).replace(/^\./, "") };
-  }
-  if (!isPlainObject(node)) return null;
-  // Keys may themselves contain dots (annotations), so prefer the LONGEST key that fits.
-  let best: string | null = null;
-  for (const k of Object.keys(node)) {
-    if (rest === k || rest.startsWith(`${k}.`) || rest.startsWith(`${k}[`)) {
-      if (best === null || k.length > best.length) best = k;
-    }
-  }
-  if (best === null) return null;
-  return { key: best, after: rest.slice(best.length).replace(/^\./, "") };
-}
-
-function deleteAt(node: unknown, rest: string): boolean {
-  const tok = tokenizeAt(node, rest);
-  if (!tok) return false;
-  const container = node as Record<string | number, unknown>;
-  if (tok.after === "") {
-    if (Array.isArray(node) && typeof tok.key === "number") {
-      container[tok.key] = DELETED;
-    } else {
-      delete container[tok.key as string];
-    }
-    return true;
-  }
-  return deleteAt(container[tok.key as string | number], tok.after);
-}
-
-function compactDeleted(node: unknown): unknown {
-  if (Array.isArray(node)) {
-    return node.filter((v) => v !== DELETED).map(compactDeleted);
-  }
-  if (isPlainObject(node)) {
-    for (const k of Object.keys(node)) node[k] = compactDeleted(node[k]);
-  }
-  return node;
-}
-
-export function getAtPath(root: unknown, path: string): unknown {
-  let node: unknown = root;
-  let rest = path;
-  while (rest !== "") {
-    const tok = tokenizeAt(node, rest);
-    if (!tok) return undefined;
-    node = (node as Record<string | number, unknown>)[tok.key];
-    rest = tok.after;
-  }
-  return node;
-}
-
-/** A deep copy of `obj` without the given dotted/`[i]` paths. Unresolvable paths are ignored. */
-export function removePaths<T>(obj: T, paths: readonly string[]): T {
-  const copy = JSON.parse(JSON.stringify(obj)) as T;
-  for (const p of paths) deleteAt(copy, p);
-  return compactDeleted(copy) as T;
-}
-
-/** `dropped` rows for the callout, one per path, valued from the live object. */
-export function droppedRows(live: unknown, paths: readonly string[]): DiffRow[] {
-  return paths.map((p) => ({
-    path: p,
-    state: "dropped" as const,
-    from: formatValue(getAtPath(live, p)),
-    to: null,
-  }));
-}
-
-export interface YamlSaveDiff {
-  result: DiffResult;
-  dropped: DiffRow[];
-}
-
-/**
- * The #10 diff: the live object NOW (minus fields the schema would drop) against the
- * object the server would store. A raw live object and a typed re-serialisation differ in
- * null/empty handling, so empty and absent compare equal.
- */
-export function yamlSaveDiff(live: unknown, result: unknown, droppedPathList: readonly string[]): YamlSaveDiff {
-  const base = droppedPathList.length > 0 ? removePaths(live, droppedPathList) : live;
-  return {
-    result: diffObjects(base, result, { ignore: K8S_IGNORED, emptyEqualsAbsent: true, maskSecretData: true }),
-    dropped: droppedRows(live, droppedPathList),
-  };
+/** The #10 diff: the live object NOW against the object the server would store. Empty and absent compare equal. */
+export function yamlSaveDiff(live: unknown, result: unknown): DiffResult {
+  return diffObjects(live, result, { ignore: K8S_IGNORED, emptyEqualsAbsent: true, maskSecretData: true });
 }
 
 // ─── #37: Helm values ────────────────────────────────────────────────────────

@@ -1,18 +1,19 @@
-import { useMemo, useState, useEffect, memo } from "react";
+import { useMemo, useState, useEffect, useId, memo, Children, isValidElement } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getVersion } from "@tauri-apps/api/app";
 import markSvg from "../assets/garita-mark.svg?raw";
 import {
   Boxes, Layers, Package, List, Clock, Briefcase,
   Network, Globe, FileCode, Lock, Database, Server, Activity,
-  ChevronsUpDown, TrendingUp, Puzzle,
+  ChevronsUpDown, ChevronRight, TrendingUp, Puzzle,
   Shield, ShieldCheck, GitBranch, Anchor, ShieldAlert, FolderGit2, FolderTree,
   Waypoints, Split, Copy, Webhook, Camera, Settings, History, HeartPulse, Gauge, Search, Archive, FileWarning,
   LayoutGrid, Sailboat, Link2, Hexagon, Blocks,
 } from "lucide-react";
-import type { ResourceType } from "../types/k8s";
-import { HEALTH_PAGES, MESH_PAGES, type HealthPage, type MeshPage } from "../utils/resourceQueryKey";
-import { meshSidebarWord } from "../utils/mesh";
+import type { CRD, ResourceType } from "../types/k8s";
+import { HEALTH_PAGES, MESH_PAGES, type HealthPage, type MeshKindsPage, type MeshPage } from "../utils/resourceQueryKey";
+import { meshSections, meshSidebarWord } from "../utils/mesh";
+import { SIDEBAR_SECTIONS, itemsText, loadFolded, saveFolded, toggleFolded, type SidebarSectionName } from "../utils/sidebarSections";
 import { useClusterIdentity, CLUSTER_COLOR_CLASSES } from "../utils/clusterIdentity";
 import { useAppUpdate, useMeshApis } from "../hooks/useResources";
 import { noticeLabel } from "../utils/updateState";
@@ -48,16 +49,45 @@ const NavItem = memo(function NavItem({ icon, label, active, onClick, trailing }
   );
 });
 
-const SidebarSection = memo(function SidebarSection({ label, children }: {
-  label: string;
+/**
+ * A foldable section (K2.6). The header is a button: `aria-expanded`, a chevron, the label, and when folded the item count
+ * (the digits are `aria-hidden`, the words after the name are `sr-only`: "Networking, 7 items"). The count is the section's own
+ * rows, never a written number and never the kind groups under a mesh row. A folded section still shows the row of the page
+ * the user is on, so the palette and the command line can open a page in a folded section, and nothing unfolds by itself.
+ */
+const SidebarSection = memo(function SidebarSection({ label, open, onToggle, children }: {
+  label: SidebarSectionName;
+  open: boolean;
+  onToggle: (label: SidebarSectionName) => void;
   children: React.ReactNode;
 }) {
+  const id = useId();
+  const items = Children.toArray(children);
+  const shown = open ? items : items.filter((c) => isValidElement<NavItemProps>(c) && c.props.active);
+  const count = items.filter((c) => isValidElement(c) && c.type === NavItem).length;
   return (
     <div className="mt-4">
-      <div className="px-3 mb-1.5 flex items-center justify-between">
-        <span className="text-[10px] font-semibold tracking-[0.08em] uppercase text-dim">{label}</span>
+      <div className="px-2 mb-1.5">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => onToggle(label)}
+          className="w-full px-1 h-7 flex items-center gap-2 rounded-sm text-left text-[10.5px] font-semibold tracking-[0.08em] uppercase text-mute hover:text-ink hover:bg-surface-tint/4 outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/70"
+        >
+          <span aria-hidden className="grid size-4 shrink-0 place-items-center rounded-sm bg-surface-tint/8 ring-1 ring-edge">
+            <ChevronRight size={11} className={`transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
+          </span>
+          <span className="flex-1">{label}</span>
+          {!open && (
+            <>
+              <span aria-hidden className="mono text-[10.5px] font-normal tracking-normal">{count}</span>
+              <span className="sr-only">, {itemsText(count)}</span>
+            </>
+          )}
+        </button>
       </div>
-      <div className="flex flex-col">{children}</div>
+      <div id={id} className="flex flex-col">{shown}</div>
     </div>
   );
 });
@@ -84,11 +114,13 @@ interface SidebarProps {
   /** SERVICE MESH section (v2.5.0): the lit page (its own state, since `active` is a ResourceType) and the opener. Rendered when the host passes the opener. */
   meshActive?: MeshPage | null;
   onOpenMesh?: (page: MeshPage) => void;
+  shownCrd?: CRD | null;
+  onPickMeshKind?: (crd: CRD) => void;
 }
 
 export function Sidebar({
   active, setActive, currentContext, onOpenSwitcher,
-  onOpenSettings, onOpenUpdates, settingsActive, onOpenJournal, journalActive, onOpenWhoCan, whoCanActive, healthActive, onOpenHealth, meshActive, onOpenMesh,
+  onOpenSettings, onOpenUpdates, settingsActive, onOpenJournal, journalActive, onOpenWhoCan, whoCanActive, healthActive, onOpenHealth, meshActive, onOpenMesh, shownCrd, onPickMeshKind,
 }: SidebarProps) {
   const [appVersion, setAppVersion] = useState("");
   const upd = useAppUpdate();
@@ -97,6 +129,47 @@ export function Sidebar({
   const identity = useClusterIdentity(currentContext);
   // The one detection query behind the mesh rows' status words (cached 5 min, no interval, no useCRDs here).
   const mesh = useMeshApis(currentContext);
+  // The folded sections: state read once from storage (a lazy initialiser, not an external store: parsing storage in a snapshot
+  // would give a new array per call and re-render for ever). The click saves; no effect.
+  const [folded, setFolded] = useState(loadFolded);
+  const [meshGroupOpen, setMeshGroupOpen] = useState<Record<string, boolean>>({});
+  const setFoldedAndSave = (next: SidebarSectionName[]) => { setFolded(next); saveFolded(next); };
+  const toggle = (name: SidebarSectionName) => setFoldedAndSave(toggleFolded(folded, name));
+  const isOpen = (name: SidebarSectionName) => !folded.includes(name);
+  // "Collapse all" until every section the Sidebar draws is folded; a section it does not draw (no opener) cannot keep the label stuck.
+  const drawn = SIDEBAR_SECTIONS.filter((n) => (n !== "Health" || !!onOpenHealth) && (n !== "Service mesh" || !!onOpenMesh));
+  const anyOpen = drawn.some(isOpen);
+  const meshKindSections = meshActive && meshActive !== "overview" && onPickMeshKind
+    ? meshSections(meshActive as MeshKindsPage, mesh.data ?? [])
+    : [];
+  const renderMeshKindNavigation = (page: MeshKindsPage) => meshActive === page && meshKindSections.map((section) => {
+    const key = `${page}:${section.title}`;
+    const selected = section.rows.some((row) => row.crd.name === shownCrd?.name);
+    const open = meshGroupOpen[key] ?? selected;
+    const controlId = `mesh-kinds-${key.replace(/[^a-z0-9]+/gi, "-")}`;
+    const visibleRows = open ? section.rows : section.rows.filter((row) => row.crd.name === shownCrd?.name);
+    return (
+      <div key={key} className="mt-1 ml-3 border-l border-edge pl-1">
+        <button
+          type="button"
+          aria-expanded={open}
+          aria-controls={controlId}
+          onClick={() => setMeshGroupOpen((current) => ({ ...current, [key]: !open }))}
+          className="w-full h-7 px-2 flex items-center gap-2 rounded-sm text-left text-[11px] font-semibold text-mute hover:text-ink hover:bg-surface-tint/4 outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/70"
+        >
+          <ChevronRight size={12} aria-hidden className={`shrink-0 transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
+          <span className="truncate">{section.title}</span>
+        </button>
+        <div id={controlId} className="flex flex-col">
+          {visibleRows.map((row) => (
+            <NavItem key={row.crd.name} icon={<span className="block size-1.5 rounded-full bg-current" />} label={row.label} active={row.crd.name === shownCrd?.name}
+              // Picking a kind closes the panel: the shown kind does nothing, or a second click would drop unsaved YAML.
+              onClick={() => { if (row.crd.name !== shownCrd?.name) onPickMeshKind?.(row.crd); }} />
+          ))}
+        </div>
+      </div>
+    );
+  });
   useEffect(() => { getVersion().then(setAppVersion).catch(() => {}); }, []);
 
   const initials = useMemo(() => {
@@ -171,8 +244,18 @@ export function Sidebar({
       </button>
 
       <div className="flex-1 overflow-y-auto pb-3">
+        <div className="px-3 pt-2 flex justify-end">
+          <button
+            type="button"
+            onClick={() => setFoldedAndSave(anyOpen ? [...SIDEBAR_SECTIONS] : [])}
+            aria-label={anyOpen ? "Collapse all sections" : "Expand all sections"}
+            className="h-6 px-1.5 rounded-sm text-[10.5px] text-mute hover:text-ink outline-hidden focus-visible:ring-2 focus-visible:ring-accent/70"
+          >
+            {anyOpen ? "Collapse all" : "Expand all"}
+          </button>
+        </div>
         {onOpenHealth && (
-          <SidebarSection label="Health">
+          <SidebarSection label="Health" open={isOpen("Health")} onToggle={toggle}>
             <NavItem icon={<HeartPulse size={15} />} label={HEALTH_PAGES.problems.label} active={healthActive === "problems"} onClick={() => onOpenHealth("problems")} />
             <NavItem icon={<Gauge size={15} />} label={HEALTH_PAGES.capacity.label} active={healthActive === "capacity"} onClick={() => onOpenHealth("capacity")} />
             <NavItem icon={<Archive size={15} />} label={HEALTH_PAGES.unused.label} active={healthActive === "unused"} onClick={() => onOpenHealth("unused")} />
@@ -181,7 +264,7 @@ export function Sidebar({
           </SidebarSection>
         )}
 
-        <SidebarSection label="Workloads">
+        <SidebarSection label="Workloads" open={isOpen("Workloads")} onToggle={toggle}>
           <NavItem icon={<Boxes size={15} />}      label="Pods"                active={active === "pods"}   onClick={() => setActive("pods")} />
           <NavItem icon={<Layers size={15} />}     label="Deployments"         active={active === "deploy"} onClick={() => setActive("deploy")} />
           <NavItem icon={<Package size={15} />}    label="StatefulSets"        active={active === "sts"}    onClick={() => setActive("sts")} />
@@ -193,7 +276,7 @@ export function Sidebar({
           <NavItem icon={<Copy size={15} />}       label="ReplicaSets"         active={active === "rs"}     onClick={() => setActive("rs")} />
         </SidebarSection>
 
-        <SidebarSection label="Networking">
+        <SidebarSection label="Networking" open={isOpen("Networking")} onToggle={toggle}>
           <NavItem icon={<Network size={15} />}  label="Services"         active={active === "svc"}       onClick={() => setActive("svc")} />
           <NavItem icon={<Globe size={15} />}    label="Ingresses"        active={active === "ing"}       onClick={() => setActive("ing")} />
           <NavItem icon={<Shield size={15} />}   label="Network Policies" active={active === "netpol"}    onClick={() => setActive("netpol")} />
@@ -204,16 +287,20 @@ export function Sidebar({
         </SidebarSection>
 
         {onOpenMesh && (
-          <SidebarSection label="Service mesh">
+          <SidebarSection label="Service mesh" open={isOpen("Service mesh")} onToggle={toggle}>
             <NavItem icon={<LayoutGrid size={15} />} label={MESH_PAGES.overview.label} active={meshActive === "overview"} onClick={() => onOpenMesh("overview")} />
             <NavItem icon={<Sailboat size={15} />}   label={MESH_PAGES.istio.label}   active={meshActive === "istio"}   onClick={() => onOpenMesh("istio")}   trailing={meshSidebarWord("istio", mesh.data, mesh.isError)} />
+            {renderMeshKindNavigation("istio")}
             <NavItem icon={<Link2 size={15} />}      label={MESH_PAGES.linkerd.label} active={meshActive === "linkerd"} onClick={() => onOpenMesh("linkerd")} trailing={meshSidebarWord("linkerd", mesh.data, mesh.isError)} />
+            {renderMeshKindNavigation("linkerd")}
             <NavItem icon={<Hexagon size={15} />}    label={MESH_PAGES.cilium.label}  active={meshActive === "cilium"}  onClick={() => onOpenMesh("cilium")}  trailing={meshSidebarWord("cilium", mesh.data, mesh.isError)} />
+            {renderMeshKindNavigation("cilium")}
             <NavItem icon={<Blocks size={15} />}     label={MESH_PAGES.other.label}   active={meshActive === "other"}   onClick={() => onOpenMesh("other")}   trailing={meshSidebarWord("other", mesh.data, mesh.isError)} />
+            {renderMeshKindNavigation("other")}
           </SidebarSection>
         )}
 
-        <SidebarSection label="Config & Storage">
+        <SidebarSection label="Config & Storage" open={isOpen("Config & Storage")} onToggle={toggle}>
           <NavItem icon={<FileCode size={15} />}    label="ConfigMaps"      active={active === "cm"}   onClick={() => setActive("cm")} />
           <NavItem icon={<Lock size={15} />}        label="Secrets"         active={active === "sec"}  onClick={() => setActive("sec")} />
           <NavItem icon={<Database size={15} />}    label="PVCs"            active={active === "pvc"}  onClick={() => setActive("pvc")} />
@@ -225,7 +312,7 @@ export function Sidebar({
           <NavItem icon={<Camera size={15} />}      label="Volume Snapshots" active={active === "vs"}  onClick={() => setActive("vs")} />
         </SidebarSection>
 
-        <SidebarSection label="Access Control">
+        <SidebarSection label="Access Control" open={isOpen("Access Control")} onToggle={toggle}>
           <NavItem icon={<ShieldCheck size={15} />} label="Service Accounts"     active={active === "sa"}         onClick={() => setActive("sa")} />
           <NavItem icon={<Lock size={15} />}        label="Roles"                active={active === "roles"}      onClick={() => setActive("roles")} />
           <NavItem icon={<Lock size={15} />}        label="Cluster Roles"        active={active === "croles"}     onClick={() => setActive("croles")} />
@@ -234,7 +321,7 @@ export function Sidebar({
           {onOpenWhoCan && <NavItem icon={<Search size={15} />} label="Who can…" active={!!whoCanActive} onClick={onOpenWhoCan} />}
         </SidebarSection>
 
-        <SidebarSection label="Cluster">
+        <SidebarSection label="Cluster" open={isOpen("Cluster")} onToggle={toggle}>
           <NavItem icon={<FolderTree size={15} />} label="Namespaces"     active={active === "ns"}     onClick={() => setActive("ns")} />
           <NavItem icon={<Server size={15} />}   label="Nodes"            active={active === "nodes"}  onClick={() => setActive("nodes")} />
           <NavItem icon={<Activity size={15} />} label="Events"           active={active === "events"} onClick={() => setActive("events")} />
@@ -244,11 +331,11 @@ export function Sidebar({
           <NavItem icon={<Webhook size={15} />}  label="Validating Webhooks" active={active === "vwc"} onClick={() => setActive("vwc")} />
         </SidebarSection>
 
-        <SidebarSection label="Helm">
+        <SidebarSection label="Helm" open={isOpen("Helm")} onToggle={toggle}>
           <NavItem icon={<Anchor size={15} />} label="Releases" active={active === "helm"} onClick={() => setActive("helm")} />
         </SidebarSection>
 
-        <SidebarSection label="GitOps">
+        <SidebarSection label="GitOps" open={isOpen("GitOps")} onToggle={toggle}>
           <NavItem icon={<GitBranch size={15} />} label="ArgoCD Apps"         active={active === "argocd"}       onClick={() => setActive("argocd")} />
           <NavItem icon={<Boxes size={15} />}     label="ApplicationSets"     active={active === "argo-appsets"} onClick={() => setActive("argo-appsets")} />
           <NavItem icon={<FolderGit2 size={15} />}label="Projects"            active={active === "argo-projects"}onClick={() => setActive("argo-projects")} />

@@ -96,7 +96,8 @@ Per-release detail is in [`CHANGELOG.md`](CHANGELOG.md).
 - **RBAC**: ServiceAccounts, Roles, ClusterRoles, RoleBindings, ClusterRoleBindings
 - **Cluster**: Nodes, Namespaces (a Terminating namespace shows what blocks its deletion), CRDs, PriorityClasses, Events, Mutating/ValidatingWebhookConfigurations
 - **Custom Resources**: the CRDs page groups every installed CRD by API group; open a CRD's objects to view, edit (checked by a server dry run first) or delete them
-- **Service mesh**: Overview, Istio, Linkerd, Cilium and Other meshes pages show which mesh APIs the cluster serves, which namespaces carry the mesh's enrollment labels or annotation, and each mesh's main kinds, which open as custom resource lists. Garita reads the cluster's APIs only, so it can't tell whether a mesh's control plane is running.
+- **Service mesh**: Overview, Istio, Linkerd, Cilium and Other meshes pages show a summary and each kind's objects in place, with details in the right panel. Pick a kind under its mesh in the Sidebar. Pages follow the namespace picker. Known Istio and Gateway API kinds show their saved configuration (hosts, routes, weights, policy mode) beside the metadata. Garita reads the cluster's APIs only, so it can't tell whether a mesh's control plane is running.
+- **Foldable Sidebar sections**: fold a section to save space; its item count and current page stay visible. Collapse all / Expand all controls sit at the top, and Garita remembers your choice on this computer.
 - **Helm** releases; **ArgoCD** Applications, ApplicationSets, AppProjects and Repositories; **Flux v2** Kustomizations and HelmReleases
 
 ### Clusters and access
@@ -134,6 +135,7 @@ Per-release detail is in [`CHANGELOG.md`](CHANGELOG.md).
 
 - **Create**: `+New` / ⌘N opens a form for the kind you are viewing when it has one, or a pre-filled YAML example for anything else, with a server-side dry run before you commit.
 - **Guided edit**: a form for the common kinds that previews the exact JSON merge patch and warns when ArgoCD or Flux manages the resource. Fields the form does not model are never touched; immutable fields are shown disabled with the reason.
+- **Service mesh forms**: create and edit forms for Istio VirtualService, DestinationRule and PeerAuthentication, and for an HTTPRoute attached to a Service (mesh). An HTTPRoute attached only to a Gateway is edited as YAML.
 - **YAML** view and edit for any resource. Save and Helm upgrade show a server-side dry-run diff first. Fields newer than Garita's built-in Kubernetes types are kept, except new `metadata` fields.
 - **Compare** an object with the same kind in another namespace or cluster, and see which field manager last wrote each field.
 - **Merge from file**: a multi-document YAML file, previewed key by key against the live object, dry-run, then merged with per-document results. It is a JSON merge patch, not `kubectl apply`, and never prunes.

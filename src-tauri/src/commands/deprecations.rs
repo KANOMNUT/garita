@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn embedded_table_parses() {
         let t = load_table().expect("table");
-        assert_eq!(t.covers_up_to, "1.37");
+        assert_eq!(t.covers_up_to, "1.38");
         assert!(t.entries.len() > 20);
         for e in &t.entries {
             assert!(!e.group.is_empty() || e.kind == "ComponentStatus");
@@ -288,6 +288,10 @@ mod tests {
         let t = load_table().expect("table");
         let e = match_deprecations(&t, "policy/v1beta1", "PodDisruptionBudget").expect("hit");
         assert_eq!((e.removed_in.as_deref(), e.replacement.as_deref()), (Some("1.25"), Some("policy/v1")));
+        // Removed in 1.38, which the upstream deprecation guide did not list at GA.
+        let e = match_deprecations(&t, "resource.k8s.io/v1beta1", "ResourceClaim").expect("hit");
+        assert_eq!((e.removed_in.as_deref(), e.replacement.as_deref()), (Some("1.38"), Some("resource.k8s.io/v1")));
+        assert!(match_deprecations(&t, "resource.k8s.io/v1", "ResourceClaim").is_none());
         assert!(match_deprecations(&t, "policy/v1", "PodDisruptionBudget").is_none());
         assert!(match_deprecations(&t, "policy/v1beta1", "Deployment").is_none());
         assert!(match_deprecations(&t, "v1", "Pod").is_none());

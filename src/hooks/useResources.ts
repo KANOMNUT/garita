@@ -569,6 +569,42 @@ export function useApplyCustomResource() {
   });
 }
 
+/**
+ * The raw object of one custom resource (`get_custom_resource_json`), as `useResourceJson` reads a built-in kind. The
+ * mesh edit forms clone it. A 404 is an error (the editor shows it); `staleTime: 0` so a form never starts from a stale copy.
+ */
+export function useCustomResourceJson(
+  context: string, crd: CRD | null, namespace: string, name: string, enabled: boolean,
+) {
+  return useQuery<Record<string, any>, Error>({
+    queryKey: ["resource-json", "cr", context, crd?.name, crdReadVersion(crd), namespace, name],
+    queryFn: () => invoke<Record<string, any>>("get_custom_resource_json", { context, ...crdRef(crd!), namespace, name }),
+    enabled: enabled && !!context && !!crd && !!name,
+    staleTime: 0,
+    retry: false,
+  });
+}
+
+/** A JSON merge patch of one custom resource (`patch_custom_resource`), the guided edit's write. A dry run invalidates nothing. */
+export function usePatchCustomResource() {
+  const qc = useQueryClient();
+  return useMutation<
+    string,
+    Error,
+    { context: string; crd: CRD; namespace: string; name: string; patch: Record<string, any>; dryRun?: boolean }
+  >({
+    mutationFn: ({ context, crd, namespace, name, patch, dryRun }) =>
+      invokeWrite<string>("patch_custom_resource", { context, ...crdRef(crd), namespace, name, patch, dryRun }),
+    onSuccess: (_d, { context, dryRun }) => {
+      if (dryRun) return;
+      qc.invalidateQueries({ queryKey: ["crd-resources", context] });
+      qc.invalidateQueries({ queryKey: ["custom-resource", context] });
+      qc.invalidateQueries({ queryKey: ["resource-yaml"] });
+      qc.invalidateQueries({ queryKey: ["resource-json", "cr", context] });
+    },
+  });
+}
+
 /** Delete one custom resource. The backend sends the Background propagation policy; there is no parameter for it. */
 export function useDeleteCustomResource() {
   const qc = useQueryClient();
@@ -580,20 +616,23 @@ export function useDeleteCustomResource() {
 }
 
 /**
- * RBAC hints for the custom resource writes: `delete` and `update` (a YAML save is a PUT) on the CRD's group and plural.
+ * RBAC hints for the custom resource writes on the CRD's group and plural: `delete`, `update` (a YAML save is a PUT),
+ * `create` and `patch` (the guided edit is a PATCH).
  * usePermissions' rules, which this cannot reuse (it is keyed by ResourceType): "all" namespaces asks nothing, and an
  * error, a missing answer or no CRD allows. Only an explicit `allowed: false` denies. A cluster-scoped CRD asks with
  * namespace "" whatever `namespace` says.
  */
 export function useCustomResourcePermissions(
   context: string, crd: CRD | null, namespace: string,
-): { canDelete: boolean; canUpdate: boolean } {
+): { canDelete: boolean; canUpdate: boolean; canCreate: boolean; canPatch: boolean } {
   const allNamespaces = namespace === "all" && crd?.scope !== "Cluster";
   const ns = !crd || crd.scope === "Cluster" || allNamespaces ? "" : namespace;
   const checks: AccessCheck[] = crd
     ? [
         { group: crd.group, resource: crd.plural, verb: "delete", namespace: ns },
         { group: crd.group, resource: crd.plural, verb: "update", namespace: ns },
+        { group: crd.group, resource: crd.plural, verb: "create", namespace: ns },
+        { group: crd.group, resource: crd.plural, verb: "patch", namespace: ns },
       ]
     : [];
   const { data, isError } = useQuery<AccessResult[], Error>({
@@ -603,9 +642,10 @@ export function useCustomResourcePermissions(
     staleTime: 5 * 60_000,
     retry: false,
   });
-  if (allNamespaces || !crd || isError || !data) return { canDelete: true, canUpdate: true };
+  if (allNamespaces || !crd || isError || !data) return { canDelete: true, canUpdate: true, canCreate: true, canPatch: true };
   // `!== false` fails open on a missing or malformed index too.
-  return { canDelete: data[0]?.allowed !== false, canUpdate: data[1]?.allowed !== false };
+  const ok = (i: number) => data[i]?.allowed !== false;
+  return { canDelete: ok(0), canUpdate: ok(1), canCreate: ok(2), canPatch: ok(3) };
 }
 
 export function usePodMetrics(context: string, namespace: string, pod: string, enabled: boolean) {

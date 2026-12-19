@@ -22,6 +22,11 @@ import {
   validateLabelKey,
   emitResources,
 } from "../src/components/create/emit.ts";
+import { serialiseHttpRoute, serialisePeerAuthentication, serialiseDestinationRule, serialiseVirtualService } from "../src/components/create/meshEmit.ts";
+import {
+  seedHttpRoute, buildHttpRouteNext, seedPeerAuthentication, buildPeerAuthenticationNext,
+  seedDestinationRule, buildDestinationRuleNext, seedVirtualService, buildVirtualServiceNext,
+} from "../src/components/edit/transforms.ts";
 import { mergePatch, applyMergePatch } from "../src/components/edit/patch.ts";
 import { quantityToBytes, splitQuantity, unitMultiplier, validateQuantity } from "../src/components/edit/quantity.ts";
 import { previewRows } from "../src/utils/mergePreview.ts";
@@ -1070,6 +1075,269 @@ import type { DrainPodPreview, DrainPreview } from "../src/types/k8s.ts";
     sortRows([row("d", "evicted"), row("c", "waiting"), row("b", "evicting"), row("a", "blocked")]).map((r) => r.status),
     ["blocked", "evicting", "waiting", "evicted"],
   );
+}
+
+// ── Case 34 — HTTPRoute, Gateway parent: byte-identical output (v2.6.0 F2a) ──
+// The two literals are the output of the pre-v2.6.0 serialiseHttpRoute (it
+// lived in create/forms/networking.tsx, a JSX file this script cannot
+// import), taken from the real function before it moved to create/meshEmit.ts
+// and pinned here against a verbatim reference copy first. They must stay
+// byte for byte: adding Attach to (Service parents) must not change a
+// Gateway route.
+{
+  const A = [
+    "apiVersion: gateway.networking.k8s.io/v1", "kind: HTTPRoute", "metadata:", "  name: my-route", "  namespace: default",
+    "  labels:", "    app: web", "spec:", "  parentRefs:", "    - name: edge", "      sectionName: https", "    - name: second",
+    "  hostnames:", "    - example.com", '    - "*.example.org"', "  rules:", "    - matches:", "        - path:",
+    "            type: PathPrefix", "            value: /", "      backendRefs:", "        - name: svc-a", "          port: 80",
+    "        - name: svc-b", "          port: 8080", "          weight: 10", "    - matches:", "        - path:",
+    "            type: Exact", '            value: "/a b"', "      backendRefs:", "        - name: svc-c", "          port: 9090",
+    "          weight: 0", "",
+  ].join("\n");
+  const B = [
+    "apiVersion: gateway.networking.k8s.io/v1", "kind: HTTPRoute", "metadata:", "  name: r2", "  namespace: shop", "spec:",
+    "  parentRefs:", "    - name: gw", "  rules:", "    - matches:", "        - path:", "            type: RegularExpression",
+    "            value: /", "      backendRefs:", "        - name: s", "          port: 80", "",
+  ].join("\n");
+  assert.equal(
+    serialiseHttpRoute(
+      "my-route", "default", [{ key: "app", value: "web" }],
+      { attach: "Gateway", refs: [{ name: "edge", sectionName: "https" }, { name: "second", sectionName: "" }] },
+      ["example.com", "", "*.example.org"],
+      [
+        { pathType: "PathPrefix", pathValue: "/", backendRefs: [{ name: "svc-a", port: "80", weight: "" }, { name: "svc-b", port: "8080", weight: "10" }] },
+        { pathType: "Exact", pathValue: "/a b", backendRefs: [{ name: "svc-c", port: "9090", weight: "0" }] },
+      ],
+    ),
+    A,
+  );
+  assert.equal(
+    serialiseHttpRoute(
+      "r2", "shop", [], { attach: "Gateway", refs: [{ name: "gw", sectionName: "" }] }, [],
+      [{ pathType: "RegularExpression", pathValue: "", backendRefs: [{ name: "s", port: "80", weight: "" }] }],
+    ),
+    B,
+  );
+}
+
+// ── Case 35 — HTTPRoute, Service parent emit (v2.6.0 F2a, A.3 P2, T3-3) ──
+// group "" and kind Service are written out (the Gateway API defaults an unset
+// group to its own), port only when set, never sectionName, and no hostnames
+// in Service mode even when the form still holds some.
+{
+  const rules = [{ pathType: "PathPrefix", pathValue: "/", backendRefs: [{ name: "reviews-v1", port: "9080", weight: "90" }] }];
+  const tail = [
+    "  rules:", "    - matches:", "        - path:", "            type: PathPrefix", "            value: /",
+    "      backendRefs:", "        - name: reviews-v1", "          port: 9080", "          weight: 90", "",
+  ];
+  const head = ["apiVersion: gateway.networking.k8s.io/v1", "kind: HTTPRoute", "metadata:", "  name: reviews", "  namespace: shop", "spec:", "  parentRefs:"];
+  assert.equal(
+    serialiseHttpRoute("reviews", "shop", [], { attach: "Service", refs: [{ name: "reviews", port: "9080" }] }, ["shop.example.com"], rules),
+    [...head, '    - group: ""', "      kind: Service", "      name: reviews", "      port: 9080", ...tail].join("\n"),
+  );
+  const noPort = serialiseHttpRoute("reviews", "shop", [], { attach: "Service", refs: [{ name: "reviews", port: "" }] }, [], rules);
+  assert.equal(noPort, [...head, '    - group: ""', "      kind: Service", "      name: reviews", ...tail].join("\n"));
+  assert.ok(!noPort.includes("sectionName") && !noPort.includes("hostnames"));
+}
+
+// ── Case 36 — HTTPRoute edit: the clone keeps what the form does not model (v2.6.0 F2a, A.8) ──
+// The form changes name, port and weight of core-Service backends and the name
+// and port of Service parents. A rule's matches, filters, timeouts and session
+// persistence, an unmodelled field on a backend or parent, a Gateway parent, a
+// backend of another kind and spec.hostnames all survive; a blank weight or
+// port deletes only its own key.
+{
+  const live = {
+    apiVersion: "gateway.networking.k8s.io/v1",
+    kind: "HTTPRoute",
+    metadata: { name: "reviews", namespace: "shop", resourceVersion: "7" },
+    spec: {
+      parentRefs: [
+        { group: "", kind: "Service", name: "reviews", port: 9080 },
+        { group: "gateway.networking.k8s.io", kind: "Gateway", name: "edge", sectionName: "https", namespace: "infra" },
+      ],
+      hostnames: ["shop.example.com"],
+      rules: [
+        {
+          matches: [{ path: { type: "PathPrefix", value: "/reviews" } }],
+          filters: [{ type: "RequestHeaderModifier", requestHeaderModifier: { add: [{ name: "x-a", value: "1" }] } }],
+          timeouts: { request: "5s" },
+          sessionPersistence: { sessionName: "s" },
+          backendRefs: [
+            { name: "reviews-v1", port: 9080, weight: 90, filters: [{ type: "RequestMirror" }] },
+            { name: "reviews-v2", port: 9080, weight: 10 },
+            { group: "example.io", kind: "Backend", name: "legacy", port: 80 },
+          ],
+        },
+        { filters: [{ type: "RequestRedirect" }] },
+      ],
+    },
+  };
+  const frozen = JSON.stringify(live);
+  const seed = () => seedHttpRoute(live);
+
+  // Nothing touched: no patch at all.
+  assert.equal(mergePatch(live, buildHttpRouteNext(live, seed())), undefined);
+
+  // Weight move 90/10 -> 50/50, one parent port change, and a new canary backend.
+  {
+    const s = seed();
+    s.parents[0].port = "9090";
+    s.rules[0].backends[0].weight = "50";
+    s.rules[0].backends[1].weight = "50";
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "reviews-v3", port: "9080", weight: "", label: "" });
+    const next = buildHttpRouteNext(live, s);
+    const after = applyMergePatch(live, mergePatch(live, next)) as any;
+    assert.equal(after.spec.parentRefs[0].port, 9090);
+    assert.deepEqual(after.spec.parentRefs[1], live.spec.parentRefs[1], "Gateway parent kept whole");
+    assert.deepEqual(after.spec.hostnames, live.spec.hostnames);
+    const rule = after.spec.rules[0];
+    assert.deepEqual(rule.matches, live.spec.rules[0].matches);
+    assert.deepEqual(rule.filters, live.spec.rules[0].filters);
+    assert.deepEqual(rule.timeouts, live.spec.rules[0].timeouts);
+    assert.deepEqual(rule.sessionPersistence, live.spec.rules[0].sessionPersistence);
+    assert.deepEqual(after.spec.rules[1], live.spec.rules[1], "a filters-only rule is untouched");
+    assert.deepEqual(rule.backendRefs[0], { name: "reviews-v1", port: 9080, weight: 50, filters: [{ type: "RequestMirror" }] }, "unmodelled backend field kept");
+    assert.deepEqual(rule.backendRefs[1], { name: "reviews-v2", port: 9080, weight: 50 });
+    assert.deepEqual(rule.backendRefs[2], live.spec.rules[0].backendRefs[2], "backend of another kind kept in place");
+    assert.deepEqual(rule.backendRefs[3], { name: "reviews-v3", port: 9080 }, "blank weight on a new backend is omitted");
+  }
+
+  // Blank weight deletes only the weight key; remove a backend; blank new row dropped.
+  {
+    const s = seed();
+    s.rules[0].backends[0].weight = "";
+    s.rules[0].backends.splice(1, 1);
+    s.rules[0].backends.push({ origIndex: null, editable: true, name: "  ", port: "", weight: "", label: "" });
+    const after = applyMergePatch(live, mergePatch(live, buildHttpRouteNext(live, s))) as any;
+    assert.deepEqual(after.spec.rules[0].backendRefs, [
+      { name: "reviews-v1", port: 9080, filters: [{ type: "RequestMirror" }] },
+      live.spec.rules[0].backendRefs[2],
+    ]);
+  }
+
+  // Blank parent port deletes only `port`.
+  {
+    const s = seed();
+    s.parents[0].port = "";
+    const after = applyMergePatch(live, mergePatch(live, buildHttpRouteNext(live, s))) as any;
+    assert.deepEqual(after.spec.parentRefs[0], { group: "", kind: "Service", name: "reviews" });
+  }
+
+  assert.equal(JSON.stringify(live), frozen, "live is never mutated");
+}
+
+// ── Case 37 — PeerAuthentication (v2.6.0 F2b, K1.3) ──
+// Create: a whole-namespace policy has no selector; a workload policy nests the labels under selector.matchLabels.
+// Edit: switching to the whole namespace removes spec.selector through null; portLevelMtls and any other field survive.
+{
+  const ns = serialisePeerAuthentication("security.istio.io/v1", "default", "shop", [], "namespace", [{ key: "app", value: "x" }], "STRICT");
+  assert.equal(ns, "apiVersion: security.istio.io/v1\nkind: PeerAuthentication\nmetadata:\n  name: default\n  namespace: shop\nspec:\n  mtls:\n    mode: STRICT\n");
+  const wl = serialisePeerAuthentication("security.istio.io/v1", "r", "shop", [], "workloads", [{ key: "app", value: "reviews" }], "PERMISSIVE");
+  assert.ok(wl.includes("  selector:\n    matchLabels:\n      app: reviews\n  mtls:\n    mode: PERMISSIVE\n"));
+
+  const live = {
+    apiVersion: "security.istio.io/v1",
+    kind: "PeerAuthentication",
+    metadata: { name: "r", namespace: "shop", resourceVersion: "3" },
+    spec: {
+      selector: { matchLabels: { app: "reviews" } },
+      mtls: { mode: "STRICT" },
+      portLevelMtls: { "9080": { mode: "DISABLE" } },
+    },
+  };
+  const frozen = JSON.stringify(live);
+  assert.equal(mergePatch(live, buildPeerAuthenticationNext(live, seedPeerAuthentication(live))), undefined);
+  const s = seedPeerAuthentication(live);
+  s.scope = "namespace";
+  const next = buildPeerAuthenticationNext(live, s);
+  assert.deepEqual(mergePatch(live, next), { spec: { selector: null } });
+  const after = applyMergePatch(live, mergePatch(live, next)) as any;
+  assert.equal("selector" in after.spec, false);
+  assert.deepEqual(after.spec.portLevelMtls, live.spec.portLevelMtls);
+  assert.deepEqual(after.spec.mtls, { mode: "STRICT" });
+  assert.equal(JSON.stringify(live), frozen, "live is never mutated");
+}
+
+// ── Case 38 — DestinationRule (v2.6.0 F2c, K1.3) ──
+// Create: "Default (inherit)" emits no trafficPolicy key, subsets are emitted with their labels. Edit: a Default select
+// deletes only its own leaf, a subset's unmodelled fields survive a rename, and removing a row never moves another row's.
+{
+  const y = serialiseDestinationRule("networking.istio.io/v1", "reviews", "shop", [], "reviews", "", "LEAST_REQUEST", [
+    { origIndex: null, name: "v1", labels: [{ key: "version", value: "v1" }] },
+  ]);
+  assert.equal(
+    y,
+    "apiVersion: networking.istio.io/v1\nkind: DestinationRule\nmetadata:\n  name: reviews\n  namespace: shop\nspec:\n  host: reviews\n  trafficPolicy:\n    loadBalancer:\n      simple: LEAST_REQUEST\n  subsets:\n    - name: v1\n      labels:\n        version: v1\n",
+  );
+  assert.ok(!y.includes("tls"));
+
+  const live = {
+    metadata: { name: "reviews", namespace: "shop" },
+    spec: {
+      host: "reviews",
+      trafficPolicy: { tls: { mode: "SIMPLE", sni: "x" }, loadBalancer: { simple: "RANDOM", localityLbSetting: { enabled: true } } },
+      subsets: [
+        { name: "v1", labels: { version: "v1" }, trafficPolicy: { loadBalancer: { simple: "RANDOM" } } },
+        { name: "v2", labels: { version: "v2" }, extra: 1 },
+      ],
+    },
+  };
+  const frozen = JSON.stringify(live);
+  assert.equal(mergePatch(live, buildDestinationRuleNext(live, seedDestinationRule(live))), undefined);
+  const s = seedDestinationRule(live);
+  s.tlsMode = "";
+  s.subsets.splice(0, 1);
+  const after = applyMergePatch(live, mergePatch(live, buildDestinationRuleNext(live, s))) as any;
+  assert.deepEqual(after.spec.trafficPolicy.tls, { sni: "x" }, "Default deletes only tls.mode");
+  assert.deepEqual(after.spec.trafficPolicy.loadBalancer, live.spec.trafficPolicy.loadBalancer);
+  assert.deepEqual(after.spec.subsets, [live.spec.subsets[1]], "the surviving subset keeps its own fields");
+  assert.equal(JSON.stringify(live), frozen, "live is never mutated");
+}
+
+// ── Case 39 — VirtualService (v2.6.0 F2d, K1.3) ──
+// Create: the match, subset, port and weight appear only when set. Edit: a route's and a destination's unmodelled fields
+// (retries, headers), a match the form cannot model and tcp routes all survive; adding or removing a row moves nothing.
+{
+  const y = serialiseVirtualService("networking.istio.io/v1", "reviews", "shop", [], ["reviews"], [], [
+    {
+      origIndex: null, matchType: "prefix", matchValue: "/r", matchKept: null, extras: [],
+      destinations: [{ origIndex: null, host: "reviews", subset: "v1", port: "9080", weight: "100" }],
+    },
+  ]);
+  assert.equal(
+    y,
+    "apiVersion: networking.istio.io/v1\nkind: VirtualService\nmetadata:\n  name: reviews\n  namespace: shop\nspec:\n  hosts:\n    - reviews\n  http:\n    - match:\n        - uri:\n            prefix: /r\n      route:\n        - destination:\n            host: reviews\n            subset: v1\n            port:\n              number: 9080\n          weight: 100\n",
+  );
+
+  const live = {
+    metadata: { name: "reviews", namespace: "shop" },
+    spec: {
+      hosts: ["reviews"],
+      http: [
+        { match: [{ uri: { prefix: "/r" } }], retries: { attempts: 2 }, route: [{ destination: { host: "reviews", subset: "v1" }, weight: 90, headers: { request: { set: { a: "b" } } } }, { destination: { host: "reviews", subset: "v2" }, weight: 10 }] },
+        { match: [{ headers: { x: { exact: "y" } } }], route: [{ destination: { host: "other" } }] },
+      ],
+      tcp: [{ route: [{ destination: { host: "db" } }] }],
+    },
+  };
+  const frozen = JSON.stringify(live);
+  assert.equal(mergePatch(live, buildVirtualServiceNext(live, seedVirtualService(live))), undefined);
+  const s = seedVirtualService(live);
+  s.routes[0].destinations[0].weight = "50";
+  s.routes[0].destinations[1].weight = "50";
+  s.routes.splice(1, 1);
+  const after = applyMergePatch(live, mergePatch(live, buildVirtualServiceNext(live, s))) as any;
+  assert.deepEqual(after.spec.http[0].retries, { attempts: 2 });
+  assert.deepEqual(after.spec.http[0].route[0], { destination: { host: "reviews", subset: "v1" }, weight: 50, headers: { request: { set: { a: "b" } } } });
+  assert.deepEqual(after.spec.tcp, live.spec.tcp);
+  assert.equal(after.spec.http.length, 1);
+  const s2 = seedVirtualService(live);
+  s2.routes[0].destinations.splice(0, 1);
+  const kept = buildVirtualServiceNext(live, s2);
+  assert.deepEqual(kept.spec.http[1], live.spec.http[1], "a route with a match the form cannot model is untouched");
+  assert.deepEqual(kept.spec.http[0].route, [live.spec.http[0].route[1]]);
+  assert.equal(JSON.stringify(live), frozen, "live is never mutated");
 }
 
 console.log("check-emit: all assertions passed");

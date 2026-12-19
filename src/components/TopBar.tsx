@@ -19,8 +19,12 @@ interface TopBarProps {
   /** Non-resource views (A-6): Health pages and Settings hide New; Health also renames the breadcrumb and search. */
   mainView?: MainView;
   healthPage?: HealthPage;
-  /** Service mesh pages (v2.5.0): with `mainView === "mesh"` the breadcrumb and the search placeholder name the page and the namespace picker is hidden. */
-  meshPage?: MeshPage;
+  /**
+   * The service mesh page on screen, or null/absent (no default: a default would name the mesh on every view). It names the
+   * breadcrumb. The Overview (`mainView === "mesh"`) also hides the namespace picker and says "Filter meshes…"; a kind page is the
+   * `crd-instances` list, so the picker rule and the search are the list's own.
+   */
+  meshPage?: MeshPage | null;
   crdNamespaced?: boolean;
   /** #40: ResourceType, or `crd-instances:<crd name>`; null/absent = no saved-search button. */
   savedSearchKey?: string | null;
@@ -34,6 +38,8 @@ interface TopBarProps {
   search: string;
   onSearch: (s: string) => void;
   onCreateResource?: () => void;
+  /** Kind-specific New menu label when current resource has a guided form. */
+  newResourceLabel?: string;
   onMergeFromFile?: () => void;
   /** The picker's "Manage namespaces" footer link: opens the Namespaces page. Absent: no link. */
   onManageNamespaces?: () => void;
@@ -54,8 +60,8 @@ const RING_CLS = "outline-hidden focus-visible:ring-2 focus-visible:ring-accent/
 const ITEM_RING_CLS = "outline-hidden focus-visible:bg-surface-tint/6 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/70";
 
 export const TopBar = memo(function TopBar({
-  ns, setNs, activeResource, mainView = "resources", healthPage = "problems", meshPage = "overview", crdNamespaced, savedSearchKey, savedSearchLabel, currentContext,
-  isFetching, onOpenSwitcher, onRefresh, lastUpdated, search, onSearch, onCreateResource, onMergeFromFile, onManageNamespaces, blockedRing = 0,
+  ns, setNs, activeResource, mainView = "resources", healthPage = "problems", meshPage = null, crdNamespaced, savedSearchKey, savedSearchLabel, currentContext,
+  isFetching, onOpenSwitcher, onRefresh, lastUpdated, search, onSearch, onCreateResource, newResourceLabel, onMergeFromFile, onManageNamespaces, blockedRing = 0,
 }: TopBarProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const newBtnRef = useRef<HTMLButtonElement>(null);
@@ -75,9 +81,9 @@ export const TopBar = memo(function TopBar({
   const health = mainView === "health" ? HEALTH_PAGES[healthPage] : null;
   // Journal and Who can are app views, not ResourceTypes: the last resource must not decide the picker (P8).
   const appView = mainView === "journal" ? "journal" : mainView === "whocan" ? "who can" : null;
-  // Mesh pages follow no namespace (kinds and enrollment are cluster-wide facts), like Node capacity.
-  const mesh = mainView === "mesh" ? MESH_PAGES[meshPage] : null;
-  const clusterScoped = health ? !health.nsPicker : mesh || appView ? true : viewHidesNamespacePicker(activeResource, crdNamespaced);
+  // The Overview follows no namespace (its numbers are cluster-wide facts), like Node capacity. A kind page is the crd-instances list.
+  const mesh = meshPage ? MESH_PAGES[meshPage] : null;
+  const clusterScoped = health ? !health.nsPicker : mainView === "mesh" || appView ? true : viewHidesNamespacePicker(activeResource, crdNamespaced);
 
   const handleSearchChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => onSearch(e.target.value),
@@ -194,7 +200,7 @@ export const TopBar = memo(function TopBar({
           ref={searchRef}
           value={search}
           onChange={handleSearchChange}
-          placeholder={health ? health.placeholder : mesh ? mesh.placeholder : mainView === "journal" ? "Filter journal…" : mainView === "whocan" ? "Filter subjects…" : "Search resources, names, labels…"}
+          placeholder={health ? health.placeholder : mainView === "mesh" ? "Filter meshes…" : mainView === "journal" ? "Filter journal…" : mainView === "whocan" ? "Filter subjects…" : "Search resources, names, labels…"}
           title={mainView === "journal" ? "Filters the entries loaded so far" : undefined}
           spellCheck={false}
           autoCorrect="off"
@@ -252,7 +258,7 @@ export const TopBar = memo(function TopBar({
                 onClick={() => pickNew(onCreateResource)}
                 className={`w-full text-left px-3 py-1.5 text-[12px] text-ink hover:bg-surface-tint/6 flex items-center justify-between gap-2 ${ITEM_RING_CLS}`}
               >
-                <span>{activeResource === "helm" ? "Install release…" : activeResource === "ns" ? "New namespace…" : "New resource…"}</span>
+                <span>{activeResource === "helm" ? "Install release…" : activeResource === "ns" ? "New namespace…" : newResourceLabel ?? "New resource…"}</span>
                 <span className="mono text-[10.5px] text-mute">⌘N</span>
               </button>
             )}

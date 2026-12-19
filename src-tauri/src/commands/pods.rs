@@ -1403,7 +1403,8 @@ fn parse_replace_body(yaml: &str) -> Result<DynamicObject, ReplaceError> {
 /// a replace would clear or rewrite both. Every ArgoCD write is a merge patch (the sync
 /// `.operation`, the refresh annotation, the guided form's `spec`; `argocd.md`), never a
 /// whole-object replace, so `argocd` and `application` stay `Unsupported` for the save and the
-/// preview. The CRDs-page route (`ReplaceTarget::Custom`) is not covered (`open-items.md`).
+/// preview. The CRDs-page route (`ReplaceTarget::Custom`) has its own guard,
+/// `refuse_argo_application_replace` in `crds.rs`.
 fn kind_is_read_only_yaml(kind: &str) -> bool {
     matches!(kind, "argocd" | "application")
 }

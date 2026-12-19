@@ -35,14 +35,32 @@ import { WORKLOAD_FORMS } from "./forms/workloads";
 import { NETWORK_FORMS } from "./forms/networking";
 import { STORAGE_FORMS } from "./forms/storage";
 import { RBAC_FORMS } from "./forms/rbac";
+import { DestinationRuleForm, PeerAuthenticationForm, VirtualServiceForm } from "./forms/mesh";
 
 export interface CreateFormProps {
   context: string;
   namespace: string; // "" for cluster-scoped forms
   onChange: (yaml: string, valid: boolean) => void;
+  /** HTTPRoute's creator entry point may preselect a Service parent. */
+  parentKind?: "Gateway" | "Service";
 }
 
 export type CreateForm = (props: CreateFormProps) => JSX.Element;
+
+/**
+ * The props of a service mesh create form (v2.6.0). `namespace` is the picker's value with "all" as "" (the form asks
+ * for one: "Pick a namespace."), and `apiVersion` is `group/version` as discovery reports it for the kind.
+ */
+export interface MeshCreateFormProps extends CreateFormProps {
+  apiVersion: string;
+}
+
+/** Guided create forms for custom resources, keyed by CRD name (`<plural>.<group>`), so they show from every way into the list. */
+export const MESH_CREATE_FORM: Record<string, (props: MeshCreateFormProps) => JSX.Element> = {
+  "destinationrules.networking.istio.io": DestinationRuleForm,
+  "peerauthentications.security.istio.io": PeerAuthenticationForm,
+  "virtualservices.networking.istio.io": VirtualServiceForm,
+};
 
 export const CREATE_FORM: Partial<Record<CreatableKind, CreateForm>> = {
   ...KV_FORMS,

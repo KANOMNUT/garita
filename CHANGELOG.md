@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-19
+
+### Added
+
+- **Service mesh Overview detail pane.** Select Istio, Linkerd, Cilium or Other meshes to inspect discovered APIs and resource kinds without leaving the Overview. Open the existing mesh page or kind list from the pane; Mesh routes still opens filtered HTTPRoutes.
+- **Mesh resource configuration summaries.** Object Overviews show saved hosts, routes, destinations, configured weights and related settings for supported Istio and Gateway API resources. Other kinds show metadata only, as before.
+- **Foldable Sidebar sections.** Click a section heading to fold it; the folded section shows its item count and keeps the current page visible. Collapse all and Expand all are at the top. Folded sections are remembered on this computer.
+- **New mesh route…** on a mesh page opens New HTTPRoute with **Service (mesh)** chosen. HTTPRoute backends show their share of traffic beside the weight.
+- **Mesh routes in the HTTPRoute forms.** New HTTPRoute has an **Attach to** choice: **Gateway (ingress)** or **Service (mesh)**. An HTTPRoute with a Service parent can now be edited with a form: change the parent Service, and change, add or remove backends and their weights. Everything else on the route is kept. Gateway routes are still edited as YAML. The form also checks ports and weights before Create.
+- **Guided forms for Istio.** VirtualService, DestinationRule and PeerAuthentication have a create form (**New VirtualService** and so on, on the kind's list) and an edit form (the pencil in the object's panel). VirtualService covers hosts, gateways and HTTP routes with weights; DestinationRule covers the host, TLS mode, load balancer and subsets; PeerAuthentication says which workloads it applies to, explains each mTLS mode and warns before `STRICT`. Fields a form doesn't show are kept when you save.
+
+### Changed
+
+- **Mesh pages list their resources in place.** Istio, Linkerd, Cilium and Other meshes show a summary, the selected kind's objects and its detail panel on one page. The kinds are grouped under the mesh in the Sidebar, and each group folds. Mesh pages follow the namespace picker.
+- **The New menu names the kind** on a list with a guided form, and after creating an object with a form the list is filtered to its name.
+- **Dropdown menus follow the theme.** Native dropdown lists are dark on the dark theme and light on the light theme.
+- **Deprecated APIs covers Kubernetes up to 1.38.** It now finds `resource.k8s.io/v1beta1` (DeviceClass, ResourceClaim, ResourceClaimTemplate, ResourceSlice), which 1.38 removed; use `resource.k8s.io/v1`.
+
+### Fixed
+
+- **An ArgoCD Application can no longer be replaced from the CRDs page.** Saving its YAML there replaced the whole object, which could clear a running sync and overwrite its status. Garita now refuses that save, and Edit is disabled there with the reason; Applications are edited from the ArgoCD view. Reading the YAML still works.
+- **Esc on another page no longer closes a panel you can't see.** With a detail panel open, Esc on Health, Journal or Settings closed it in the background, and YAML you had not saved was lost. The panel is now still there when you go back.
+
+### Security
+
+- **Failed custom-resource patch details stay out of persistent logs.** CRD validation can quote arbitrary submitted values, so app.log and the Journal record the failure without the API error details. The app still shows the full error.
+- **A refused write no longer leaves a second, unredacted copy of a quoted credential in the log.** When the cluster refused a write and its message quoted JSON with a password or token, the app log and the Journal redacted the first copy of the message but kept a second one. Only the first, redacted copy is kept now. Settings now says that Garita removes the credentials it recognises, and to check a log before you share it.
+- **Updater library update.** Six advisories in the `zip` library no longer apply (RUSTSEC-2026-0367, 0368, 0369, 0429, 0545 and 0548). Only the Windows build contained it, and Garita never used it there: Windows shows an update notice and installs nothing.
+
 ## [2.5.0] - 2026-12-13
 
 ### Added

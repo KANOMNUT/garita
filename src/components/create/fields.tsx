@@ -84,6 +84,7 @@ export function NumberField(p: {
   placeholder?: string;
   disabled?: boolean;
   hint?: string;
+  error?: string;
 }) {
   return (
     <div>
@@ -100,9 +101,12 @@ export function NumberField(p: {
         placeholder={p.placeholder}
         inputMode="decimal"
         disabled={p.disabled}
-        className="mt-1 w-full mono text-[12px] bg-card/50 ring-1 ring-edge rounded-lg px-2.5 py-1.5 text-ink placeholder:text-dim focus:outline-hidden focus:ring-accent/40 disabled:opacity-50 disabled:cursor-not-allowed"
+        className={`mt-1 w-full mono text-[12px] bg-card/50 ring-1 rounded-lg px-2.5 py-1.5 text-ink placeholder:text-dim focus:outline-hidden disabled:opacity-50 disabled:cursor-not-allowed ${
+          p.error ? "ring-bad/50" : "ring-edge focus:ring-accent/40"
+        }`}
       />
-      {p.hint && <p className="text-[10.5px] text-dim mt-1">{p.hint}</p>}
+      {p.error && <p className="text-[10.5px] text-bad mt-1">{p.error}</p>}
+      {!p.error && p.hint && <p className="text-[10.5px] text-dim mt-1">{p.hint}</p>}
     </div>
   );
 }
@@ -163,11 +167,19 @@ export function SelectField(p: {
   allowCustom?: boolean;
   disabled?: boolean;
   hint?: string;
+  error?: string;
 }) {
-  const [isCustom, setIsCustom] = useState(
-    () => !!p.allowCustom && p.value !== "" && !p.options.includes(p.value),
-  );
+  // Text-input mode is only ever entered by the "custom…" option or the user typing. It is not derived from the value at
+  // mount: the list is usually still loading then, so a real Service would open as free text. A value outside the list is
+  // kept as an option below, so nothing is lost.
+  const [isCustom, setIsCustom] = useState(false);
   const isDisabled = p.loading || p.disabled;
+  const ring = p.error ? "ring-bad/50" : "ring-edge focus:ring-accent/40";
+  const note = p.error ? (
+    <p className="text-[10.5px] text-bad mt-1">{p.error}</p>
+  ) : (
+    p.hint && <p className="text-[10.5px] text-dim mt-1">{p.hint}</p>
+  );
 
   if (p.allowCustom && isCustom) {
     return (
@@ -179,7 +191,7 @@ export function SelectField(p: {
             onChange={(e) => p.onChange(e.target.value)}
             placeholder={p.placeholder}
             disabled={isDisabled}
-            className="flex-1 mono text-[12px] bg-card/50 ring-1 ring-edge rounded-lg px-2.5 py-1.5 text-ink placeholder:text-dim focus:outline-hidden focus:ring-accent/40 disabled:opacity-50 disabled:cursor-not-allowed"
+            className={`flex-1 mono text-[12px] bg-card/50 ring-1 rounded-lg px-2.5 py-1.5 text-ink placeholder:text-dim focus:outline-hidden disabled:opacity-50 disabled:cursor-not-allowed ${ring}`}
           />
           <button
             type="button"
@@ -191,7 +203,7 @@ export function SelectField(p: {
             list
           </button>
         </div>
-        {p.hint && <p className="text-[10.5px] text-dim mt-1">{p.hint}</p>}
+        {note}
       </div>
     );
   }
@@ -211,7 +223,7 @@ export function SelectField(p: {
           }
           p.onChange(e.target.value);
         }}
-        className="mt-1 w-full mono text-[12px] bg-card/50 ring-1 ring-edge rounded-lg px-2.5 py-1.5 text-ink focus:outline-hidden focus:ring-accent/40 disabled:opacity-50 disabled:cursor-not-allowed"
+        className={`mt-1 w-full mono text-[12px] bg-card/50 ring-1 rounded-lg px-2.5 py-1.5 text-ink focus:outline-hidden disabled:opacity-50 disabled:cursor-not-allowed ${ring}`}
       >
         {!p.value && <option value="">{p.placeholder ?? "select…"}</option>}
         {options.map((o) => (
@@ -221,7 +233,7 @@ export function SelectField(p: {
         ))}
         {p.allowCustom && <option value="__custom__">custom…</option>}
       </select>
-      {p.hint && <p className="text-[10.5px] text-dim mt-1">{p.hint}</p>}
+      {note}
     </div>
   );
 }

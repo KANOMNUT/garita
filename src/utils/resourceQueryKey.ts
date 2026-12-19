@@ -67,16 +67,17 @@ export const HEALTH_PAGES: Record<HealthPage, { label: string; breadcrumb: strin
 
 /**
  * Service mesh pages (v2.5.0) are an app view like the Health pages: `mainView === "mesh"` plus a `MeshPage`, never
- * a ResourceType. `MeshKindOrigin` is the page an objects list (`crd-instances`) was opened from. The query key is
- * the string `"mesh-apis"` (like the HEALTH_QUERY_KEY values); the full key is `[MESH_QUERY_KEY, context]`.
+ * a ResourceType. The Overview is `mainView === "mesh"`; the four kind pages (`MeshKindsPage`) are a frame around the
+ * `crd-instances` list (`mainView === "resources"`), so the search there filters objects. The query key is the string
+ * `"mesh-apis"` (like the HEALTH_QUERY_KEY values); the full key is `[MESH_QUERY_KEY, context]`.
  */
 export type MeshPage = "overview" | "istio" | "linkerd" | "cilium" | "other";
-export type MeshKindOrigin = Exclude<MeshPage, "overview">;
+export type MeshKindsPage = Exclude<MeshPage, "overview">;
 export const MESH_QUERY_KEY = "mesh-apis";
-export const MESH_PAGES: Record<MeshPage, { label: string; breadcrumb: string; placeholder: string }> = {
-  overview: { label: "Overview", breadcrumb: "service mesh", placeholder: "Filter meshes…" },
-  istio: { label: "Istio", breadcrumb: "istio", placeholder: "Filter kinds…" },
-  linkerd: { label: "Linkerd", breadcrumb: "linkerd", placeholder: "Filter kinds…" },
-  cilium: { label: "Cilium", breadcrumb: "cilium", placeholder: "Filter kinds…" },
-  other: { label: "Other meshes", breadcrumb: "other meshes", placeholder: "Filter kinds…" },
+export const MESH_PAGES: Record<MeshPage, { label: string; breadcrumb: string }> = {
+  overview: { label: "Overview", breadcrumb: "service mesh" },
+  istio: { label: "Istio", breadcrumb: "istio" },
+  linkerd: { label: "Linkerd", breadcrumb: "linkerd" },
+  cilium: { label: "Cilium", breadcrumb: "cilium" },
+  other: { label: "Other meshes", breadcrumb: "other meshes" },
 };

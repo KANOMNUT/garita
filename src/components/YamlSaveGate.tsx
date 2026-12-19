@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle } from "lucide-react";
 import { ConfirmModal } from "./ConfirmModal";
 import { DiffRows } from "./DiffRows";
 import {
@@ -9,7 +8,6 @@ import type { CRD } from "../types/k8s";
 import { useClusterIdentity } from "../utils/clusterIdentity";
 import { changeCountText, yamlSaveDiff } from "../utils/diffRows";
 import { replaceEquiv } from "../utils/kubectlEquiv";
-import { PRODUCT_NAME } from "../brand";
 
 // PREVIEW-GATE for #10 YAML Save (docs/ux/03 §8). Opens in "review.loading", asks the server
 // to run the SAME typed replace as a dry run, and shows what would actually be stored.
@@ -34,9 +32,6 @@ interface YamlSaveGateProps {
   name: string;
   kindLabel: string;
   yaml: string;
-  /** The kind has a guided edit form: offers "Open form" when fields would be dropped. */
-  hasForm: boolean;
-  onOpenForm: () => void;
   /** "Back to editor": close the dialog, keep the text. */
   onClose: () => void;
   /** The real save succeeded. */
@@ -61,7 +56,7 @@ function CopyBtn({ label, text }: { label: string; text: string }) {
 }
 
 export function YamlSaveGate({
-  context, namespace, resourceType, crd, name, kindLabel, yaml, hasForm, onOpenForm, onClose, onSaved,
+  context, namespace, resourceType, crd, name, kindLabel, yaml, onClose, onSaved,
 }: YamlSaveGateProps) {
   const identity = useClusterIdentity(context);
   // Both pairs are called every render (hook rules); `crd` picks which one this dialog uses.
@@ -94,17 +89,15 @@ export function YamlSaveGate({
   const conflict = outcome === "conflict";
 
   const diff = useMemo(
-    () => (outcome === "ok" && data?.live && data.result ? yamlSaveDiff(data.live, data.result, data.dropped_paths) : null),
+    () => (outcome === "ok" && data?.live && data.result ? yamlSaveDiff(data.live, data.result) : null),
     [outcome, data],
   );
-  const changed = diff?.result.changed ?? 0;
-  const dropped = diff?.dropped ?? [];
-  const noDifferences = !!diff && changed === 0 && dropped.length === 0;
+  const changed = diff?.changed ?? 0;
+  const noDifferences = !!diff && changed === 0;
   const unavailableMessage = (preview.error as any)?.message ?? String(preview.error ?? "");
 
   let confirmLabel = "Save changes";
   if (unavailable) confirmLabel = "Save without preview";
-  else if (dropped.length > 0) confirmLabel = `Save and drop ${dropped.length} field${dropped.length === 1 ? "" : "s"}`;
 
   const canSave = unavailable || (!!diff && !noDifferences);
   let disabledReason: string | undefined;
@@ -148,14 +141,6 @@ export function YamlSaveGate({
       confirmDisabledReason={disabledReason}
       requireTyping={unavailable ? name : undefined}
       requireTypingLabel={unavailable ? `Type ${name} to save without a preview` : undefined}
-      acknowledge={
-        dropped.length > 0
-          ? {
-              label: `I understand ${dropped.length} field${dropped.length === 1 ? "" : "s"} I didn't edit will be removed.`,
-              reason: "Tick the box to continue.",
-            }
-          : undefined
-      }
       status={status}
       kubectlEquivalent={replaceEquiv({ context })}
       isPending={applyPending}
@@ -208,37 +193,11 @@ export function YamlSaveGate({
               </span>
             </div>
             <DiffRows
-              result={diff.result}
+              result={diff}
               label={`Changes to ${kindLabel} ${name}`}
               emptyTitle="No differences."
-              emptySecondary={dropped.length === 0 ? "The server would store this object exactly as it is now." : undefined}
+              emptySecondary="The server would store this object exactly as it is now."
             />
-            {dropped.length > 0 && (
-              <div className="rounded-lg ring-1 ring-warn/40 bg-warn/5 px-3 py-2 flex flex-col gap-1.5">
-                <div className="flex items-start gap-2 text-[12px] text-ink">
-                  <AlertTriangle size={14} className="text-warn shrink-0 mt-0.5" />
-                  <p>
-                    {dropped.length} field{dropped.length === 1 ? " will" : "s will"} be dropped because {PRODUCT_NAME}'s schema does not know {dropped.length === 1 ? "it" : "them"}. You didn't edit {dropped.length === 1 ? "it" : "them"}.
-                  </p>
-                </div>
-                <ul className="flex flex-col gap-0.5 pl-6">
-                  {dropped.map((r) => (
-                    <li key={r.path} className="text-[11.5px] flex flex-wrap gap-x-2">
-                      <span className="mono text-bad" aria-hidden>−</span>
-                      <span className="mono text-ink/90 break-all">{r.path}</span>
-                      <span className="text-[10px] uppercase tracking-wider text-bad">dropped by schema</span>
-                    </li>
-                  ))}
-                </ul>
-                <p className="pl-6 text-[11.5px] text-mute">Saving replaces the whole object, so these are removed.</p>
-                {hasForm && (
-                  <p className="pl-6 text-[11.5px] text-mute">
-                    Edit with the form instead. It only changes the fields you edit.{" "}
-                    <button type="button" onClick={onOpenForm} className="text-accent hover:underline">Open form</button>
-                  </p>
-                )}
-              </div>
-            )}
             <p className="text-[10.5px] text-dim">
               Ignored in the comparison: status, managed fields, uid, resourceVersion, generation and creation time.
             </p>

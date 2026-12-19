@@ -59,3 +59,7 @@ TODOLIST.md
 # ─── Claude Code personal settings and agent memory (stay local) ─────────────
 .claude/settings.local.json
 .claude/agent-memory/
+
+# ─── Codex: downloaded skills (stay local; `.codex/` itself is tracked) ───────
+.agents/
+skills-lock.json

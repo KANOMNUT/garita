@@ -62,6 +62,22 @@ impl Role {
         )
         .await
     }
+
+    async fn json(&self, name: &str) -> Result<serde_json::Value, String> {
+        crds::get_custom_resource_json(
+            self.ctx.clone(), GROUP.into(), "v1".into(), "Role".into(), "roles".into(),
+            "Namespaced".into(), self.ns.clone(), name.into(),
+        )
+        .await
+    }
+
+    async fn patch(&self, name: &str, patch: serde_json::Value, dry_run: Option<bool>) -> Result<String, String> {
+        crds::patch_custom_resource(
+            self.ctx.clone(), GROUP.into(), "v1".into(), "Role".into(), "roles".into(),
+            "Namespaced".into(), self.ns.clone(), name.into(), patch, dry_run,
+        )
+        .await
+    }
 }
 
 #[tokio::test]
@@ -127,6 +143,70 @@ async fn custom_resource_read_preview_save_delete_on_a_builtin_group() {
     let gone = eventually(30, || async { matches!(role.get().await, Ok(None)) }).await;
     assert!(gone, "the role still reads as present after delete");
     assert!(ns.kubectl(&["get", "role", NAME]).await.is_err());
+
+    ns.cleanup().await;
+}
+
+/// v2.6.0 (K1.1): `get_custom_resource_json` returns the raw object and `patch_custom_resource` is a
+/// JSON merge patch (maps merge by key, lists are replaced whole, `null` removes a key), with the
+/// `patch_resource` reply strings. A 404 is an `Err` for both.
+#[tokio::test]
+#[ignore]
+async fn custom_resource_json_and_merge_patch_on_a_builtin_group() {
+    let Some(ctx) = super::ctx() else { return };
+    let ns = Ns::create(&ctx).await;
+    ns.kubectl(&["create", "role", NAME, "--verb=get", "--resource=pods"]).await.unwrap();
+    let role = Role { ctx: ctx.clone(), ns: ns.name.clone() };
+    let ns_ref = &ns;
+    let jsonpath = |path: &'static str| async move {
+        ns_ref.kubectl(&["get", "role", NAME, "-o", &format!("jsonpath={path}")]).await
+    };
+
+    // (1) The object comes back raw.
+    let obj = role.json(NAME).await.unwrap();
+    println!("json: apiVersion={} kind={}", obj["apiVersion"], obj["kind"]);
+    assert_eq!(obj["apiVersion"], "rbac.authorization.k8s.io/v1");
+    assert_eq!(obj["kind"], "Role");
+    assert!(obj["metadata"]["resourceVersion"].is_string(), "{obj}");
+    assert!(obj["metadata"]["managedFields"].is_array(), "{obj}");
+    assert_eq!(obj["rules"][0]["verbs"], serde_json::json!(["get"]));
+
+    let new_rules = serde_json::json!([
+        { "apiGroups": [""], "resources": ["configmaps"], "verbs": ["get", "list"] }
+    ]);
+
+    // (2) A dry run says so and writes nothing.
+    let msg = role.patch(NAME, serde_json::json!({ "rules": new_rules }), Some(true)).await.unwrap();
+    println!("dry run: {msg}");
+    assert!(msg.contains("(dry run)"), "{msg}");
+    assert_eq!(jsonpath("{.rules[0].verbs[*]}").await.unwrap(), "get");
+
+    // (3) A real patch: the list is replaced whole, a label kubectl set before survives, and a
+    // `null` removes only its own key.
+    ns.kubectl(&["label", "role", NAME, "kept=1"]).await.unwrap();
+    let msg = role
+        .patch(NAME, serde_json::json!({ "metadata": { "labels": { "patched": "yes" } }, "rules": new_rules }), None)
+        .await
+        .unwrap();
+    println!("patch: {msg}");
+    assert_eq!(msg, format!("Role/{NAME} patched"));
+    assert_eq!(jsonpath("{.rules[0].verbs[*]}").await.unwrap(), "get list");
+    assert_eq!(jsonpath("{.rules[*].resources[*]}").await.unwrap(), "configmaps");
+    assert_eq!(jsonpath("{.metadata.labels.kept}").await.unwrap(), "1");
+    assert_eq!(jsonpath("{.metadata.labels.patched}").await.unwrap(), "yes");
+    role.patch(NAME, serde_json::json!({ "metadata": { "labels": { "patched": null } } }), None).await.unwrap();
+    assert_eq!(jsonpath("{.metadata.labels.patched}").await.unwrap(), "");
+    assert_eq!(jsonpath("{.metadata.labels.kept}").await.unwrap(), "1");
+
+    // (4) A missing name is an Err for both, with the documented prefixes.
+    let err = role.json("no-such-role").await.unwrap_err();
+    println!("missing json: {err}");
+    assert!(err.starts_with("Failed to get Role"), "{err}");
+    let err = role.patch("no-such-role", serde_json::json!({ "metadata": { "labels": { "a": "b" } } }), None)
+        .await
+        .unwrap_err();
+    println!("missing patch: {err}");
+    assert!(err.starts_with("Failed to patch Role"), "{err}");
 
     ns.cleanup().await;
 }

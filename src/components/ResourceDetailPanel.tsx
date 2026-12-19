@@ -22,6 +22,7 @@ import { PropagationPicker, deleteLabelFor, propagationDependents, usePropagatio
 import { useClusterIdentity } from "../utils/clusterIdentity";
 import { disabledAttrs, pickDisabledReason } from "../utils/guardrails";
 import { crdInstancesReason } from "../utils/crds";
+import { isMeshRoute } from "../utils/mesh";
 import {
   argoDeleteEquiv, argoRefreshEquiv, argoRollbackEquiv, argoSyncEquiv, cordonEquiv, deleteEquiv, deleteNodeEquiv,
   helmRollbackEquiv, helmUninstallEquiv, taintEquiv,
@@ -3074,6 +3075,10 @@ export function ResourceDetailPanel({ resource, context, onClose, onNavigate, co
   const editorReason = pickDisabledReason({
     readOnly: identity.readOnly,
     rbac: perm.canPatch ? undefined : "You don't have permission to update this resource",
+    // The HTTPRoute form edits mesh routes only (A.2 T3-1, T3-2): a route with no Service parent has nothing it can edit.
+    capability: resource.kind === "httproute" && !isMeshRoute(resource.item)
+      ? "This form edits mesh routes (Service parent). Use YAML for Gateway routes."
+      : undefined,
   });
   // Namespaces add the built-in and already-deleting reasons, in the same precedence (utils/namespaces.ts).
   const deleteHeaderReason = resource.kind === "ns"
@@ -3752,8 +3757,6 @@ export function ResourceDetailPanel({ resource, context, onClose, onNavigate, co
                         name={name}
                         kindLabel={kindLabel(resource)}
                         yaml={editContent}
-                        hasForm={!!EDIT_FORM[resource.kind]}
-                        onOpenForm={() => { setConfirmSave(false); setEditMode(false); setShowEditor(true); }}
                         onClose={() => setConfirmSave(false)}
                         onSaved={() => { setConfirmSave(false); setEditMode(false); }}
                       />
