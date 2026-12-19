@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [2.6.0] - 2026-12-18
+## [2.6.0] - 2026-12-19
 
 ### Added
 
@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **An ArgoCD Application can no longer be replaced from the CRDs page.** Saving its YAML there replaced the whole object, which could clear a running sync and overwrite its status. Garita now refuses that save, and Edit is disabled there with the reason; Applications are edited from the ArgoCD view. Reading the YAML still works.
+- **Esc on another page no longer closes a panel you can't see.** With a detail panel open, Esc on Health, Journal or Settings closed it in the background, and YAML you had not saved was lost. The panel is now still there when you go back.
 
 ### Security
 
