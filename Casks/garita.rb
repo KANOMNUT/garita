@@ -1,8 +1,8 @@
 cask "garita" do
-  version "2.4.1"
+  version "2.5.0"
   # Bumped by .github/workflows/homebrew.yml through a pull request once a release is
   # published; by hand only as the fallback in docs/homebrew-tap-setup.md.
-  sha256 "3e51d0bcb413363a7c609306936f676e473a61050d551961f881173a5e642f4b"
+  sha256 "deb6691257c97db3637625674c764cbd37a7fd7a3fab0ac3f8664a586943b66b"
 
   url "https://github.com/KANOMNUT/garita/releases/download/v#{version}/Garita-macOS-arm64.dmg"
   name "Garita"
